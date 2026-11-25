@@ -141,6 +141,13 @@ must not be conflated:
   no authorized assignment, and an engagement can be authorized without owning
   any domain — the two checks never substitute for one another.
 
+M8d domain discovery suggests and ranks candidate names (`domain_candidates`)
+for an engagement; the operator selects one, buys it externally, and imports it.
+Passing the `candidate_id` to `POST /domains` (or the convenience wrapper
+`POST /engagements/{id}/candidates/{cid}/import`) **closes the loop**: the
+imported domain is linked back to its candidate, which is promoted to `imported`
+(audited with from/to). The import still never purchases or registers anything.
+
 The stored domain lifecycle is `candidate → pending_purchase →
 pending_verification → verified → active`, with `active ⇄ suspended`
 (reactivation re-enters through activate) and `any-non-terminal → retired`

@@ -81,6 +81,22 @@ func (r *Repository) GetByID(ctx context.Context, q db.Querier, tenantID, id uui
 	return d, nil
 }
 
+// GetByName loads a domain by its (tenant-unique) name within a tenant, or
+// ErrNotFound. Used by the M8d candidate-import reconciliation path to find an
+// already-imported domain without relying on a failed INSERT (which would abort
+// the enclosing transaction).
+func (r *Repository) GetByName(ctx context.Context, q db.Querier, tenantID uuid.UUID, name string) (Domain, error) {
+	const sql = `SELECT ` + cols + ` FROM domains WHERE tenant_id = $1 AND name = $2`
+	d, err := scan(q.QueryRow(ctx, sql, tenantID, name))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Domain{}, ErrNotFound
+	}
+	if err != nil {
+		return Domain{}, fmt.Errorf("domain: get by name: %w", err)
+	}
+	return d, nil
+}
+
 // List returns a tenant's domains, newest first.
 func (r *Repository) List(ctx context.Context, q db.Querier, tenantID uuid.UUID, limit, offset int) ([]Domain, error) {
 	const sql = `SELECT ` + cols + ` FROM domains WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`

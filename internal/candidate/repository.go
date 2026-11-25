@@ -136,6 +136,40 @@ func (r *Repository) GetByID(ctx context.Context, q db.Querier, tenantID, engage
 	return c, nil
 }
 
+// GetByIDTenantScoped loads one candidate by id scoped to tenant only (not
+// engagement). The domain-import path is engagement-agnostic — POST /domains
+// carries only a candidate_id — so it cannot supply an engagement_id. Tenant
+// scoping still prevents cross-tenant reads: a foreign candidate returns
+// ErrNotFound (404), never a leak of its existence.
+func (r *Repository) GetByIDTenantScoped(ctx context.Context, q db.Querier, tenantID, id uuid.UUID) (Candidate, error) {
+	const sql = `SELECT ` + candCols + ` FROM domain_candidates
+	             WHERE tenant_id = $1 AND id = $2`
+	c, err := scanCandidate(q.QueryRow(ctx, sql, tenantID, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Candidate{}, ErrNotFound
+	}
+	if err != nil {
+		return Candidate{}, fmt.Errorf("candidate: get by id (tenant): %w", err)
+	}
+	return c, nil
+}
+
+// SetStatusByID updates a candidate's status scoped by tenant + id (engagement
+// is not required). It mirrors SetStatus for the engagement-agnostic import
+// path. The caller validates the transition.
+func (r *Repository) SetStatusByID(ctx context.Context, q db.Querier, tenantID, id uuid.UUID, status Status) (Candidate, error) {
+	const sql = `UPDATE domain_candidates SET status = $3::domain_candidate_status, updated_at = now()
+	             WHERE tenant_id = $1 AND id = $2 RETURNING ` + candCols
+	c, err := scanCandidate(q.QueryRow(ctx, sql, tenantID, id, string(status)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Candidate{}, ErrNotFound
+	}
+	if err != nil {
+		return Candidate{}, fmt.Errorf("candidate: set status by id: %w", err)
+	}
+	return c, nil
+}
+
 // SetStatus updates a candidate's status (operator pick/reject). The caller
 // validates the transition.
 func (r *Repository) SetStatus(ctx context.Context, q db.Querier, tenantID, engagementID, id uuid.UUID, status Status) (Candidate, error) {
