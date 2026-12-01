@@ -287,10 +287,33 @@ FROM events WHERE tenant_id = $1 ORDER BY occurred_at DESC LIMIT $2`
 	return out, nil
 }
 
+// Sidecar is a write executed inside the append transaction, after the event
+// row is inserted (ev is fully populated, ev.ID valid) and before commit.
+// Returning an error rolls back the ENTIRE transaction — the event included —
+// so a caller that needs the event to survive a sidecar failure falls back
+// to a plain Append.
+type Sidecar func(ctx context.Context, tx pgx.Tx, ev Event) error
+
 // Append validates the transition, inserts the event, and updates the target's
 // projected state — all in one transaction. It returns ErrInvalidTransition if
 // the event is not allowed from the current state.
 func (r *Repository) Append(ctx context.Context, in NewEvent) (Event, error) {
+	return r.appendTx(ctx, in, nil)
+}
+
+// AppendWithSidecar is Append plus one sidecar write in the SAME transaction.
+// The event metadata must be final before the call: the events table is
+// append-only (migration 0001), so a sidecar result can never be reflected in
+// the event row post-hoc. M12's capture vault uses this so metadata.vaulted
+// and the encrypted capture_vault row commit atomically — the flag can never
+// reference a missing vault row, and a failed vault insert leaves no event
+// behind (the caller re-appends the plain names-only event and reports the
+// vault failure).
+func (r *Repository) AppendWithSidecar(ctx context.Context, in NewEvent, sidecar Sidecar) (Event, error) {
+	return r.appendTx(ctx, in, sidecar)
+}
+
+func (r *Repository) appendTx(ctx context.Context, in NewEvent, sidecar Sidecar) (Event, error) {
 	if in.OccurredAt.IsZero() {
 		in.OccurredAt = time.Now().UTC()
 	}
@@ -365,6 +388,12 @@ RETURNING id, tenant_id, campaign_id, contact_id, type::text, channel::text, occ
 	if cu.Valid {
 		id := cu.UUID
 		ev.ContactID = &id
+	}
+
+	if sidecar != nil {
+		if err := sidecar(ctx, tx, ev); err != nil {
+			return Event{}, fmt.Errorf("events: sidecar: %w", err)
+		}
 	}
 
 	if hasContact {

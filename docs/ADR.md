@@ -169,3 +169,95 @@ domain can never reach `expired` at all.
   the `Roller` doc comment so it is not mistaken for a guard bug.
 - **−** Up to one interval of staleness between lapse and roll; acceptable for a
   registration-expiry signal and tunable via the interval.
+
+## ADR-0003 — The full-capture vault reverses the names-only ingest boundary deliberately (M12)
+
+**Status:** Accepted — 2026-12-01. Implemented (ingest-time vaulting; sessions
+list/export and the worker purge job follow in later M12 phases).
+
+### Context
+
+Since M4 every capture event has been stored **names-only**:
+`sanitizeEnginePayload` (internal/api/handlers_engine_events.go) strips captured
+values at ingest so the events table never holds a credential or cookie value.
+That was the right default, but it blocks the Evilginx-parity requirement at
+the heart of M12: a red-team operator needs the actual session cookies (with
+attributes) to replay a hijacked session, and signed engagements explicitly
+authorize the tenant to collect that material. Migration `0023` (with the
+`capture_only`→`full_capture` policy label rename) already provisions the
+`capture_vault` table; this record fixes the semantics that make it safe.
+
+### Decision
+
+1. **Ingest is the single enforcement point.** Capture sources (the in-process
+   AiTM proxy and the external engine reporter) are **policy-blind**: they
+   always ship name→value pairs — and, for session captures, the raw
+   Set-Cookie headers of the hijacked cookies — to the ingest endpoint. The
+   orchestrator decides their fate: `sanitizeEnginePayload` still strips values
+   from the names-only event metadata unconditionally, and when the tenant
+   policy is `full_capture` the ingest additionally seals the RAW (pre-
+sanitization) payload into the capture vault. Values exist only in process
+   memory and on the internal callback wire; they are never logged and never
+   persisted unencrypted. The external engine reporter already behaved this
+   way for credential fields, so this makes session capture consistent with
+   credentials rather than introducing a new exposure class.
+
+2. **The engine reporter's session payload shape is unified.** Previously each
+   hijacked cookie was reported as a separate `{cookie, value}` event whose
+   shape the sanitizer did not understand — engine-source session events
+   recorded **no cookie names at all** (a pre-existing gap). The reporter now
+   emits one consolidated event with `payload.cookies` (name→value) plus
+   `payload.set_cookie` (raw headers, attributes preserved for replay), which
+   the sanitizer already consumes. Engine and orchestrator ship from the same
+   repository/version; no cross-version wire compatibility is maintained.
+
+3. **Policy is resolved per capture.** `tenants.GetPolicy` runs at ingest time,
+   so flipping a tenant between `capture_only` and `full_capture` takes effect
+   on the next capture without restarting any proxy or engine. Fail closed: if
+   the policy cannot be determined, the capture is **not recorded at all** —
+   the vaulting requirement is unknown, and silently falling back to
+   names-only would under-deliver a full_capture tenant's authorized scope.
+
+4. **The vault is an encrypted shadow, not a replacement.** A vault row stores
+   the raw payload sealed with the per-tenant AES-256-GCM key derived from
+   `ARTIFACT_ENC_KEY`, linked to its names-only event
+   (`UNIQUE (event_id, kind)` makes re-ingest idempotent). The event row gains
+   `metadata.vaulted = true` **only after** the vault row is durably stored —
+   the flag can under-report, never over-report; the vault table itself stays
+   the source of truth for exports.
+
+5. **Failure semantics: report, do not roll back.** If the vault write fails
+   (encryption error, cipher not configured, storage error) the names-only
+   event stands — this is the pre-existing capture behavior — and the ingest
+   item reports `vault_error` (OpenAPI 0.21.0) so nothing pretends the full
+   capture was secured. A nil cipher on a full_capture tenant is exactly this
+   case: fail closed on the encrypted storage, keep the names-only telemetry.
+
+6. **Plaintext leaves the vault only through audited, operator-gated exports.**
+   No names-only event path, report, or KPI reads vault rows. The sessions
+   list stays metadata-only; the Netscape export renders decrypted cookies and
+   is audited as `campaign.sessions.export` (operator) per OpenAPI 0.21.0.
+   The worker purge job hard-deletes vault rows past the tenant's
+   `credential_retention_days` / `session_retention_days` when `auto_purge` is
+   on.
+
+### Consequences
+
+- **+** Full-capture tenants get replay-ready material (values + cookie
+  attributes) encrypted at rest and linked to the auditable names-only event.
+- **+** One enforcement point: the sanitizer's behavior is unchanged and its
+  tests keep proving the names-only default; the vault is purely additive.
+- **+** Policy changes are immediate; no proxy/engine restart, no state to
+  reconcile between source and policy.
+- **−** Captured values now transit the internal callback wire even for
+  `capture_only` tenants (they already did for credentials). Mitigated by
+  keeping the strip-at-ingest rule and treating the wire as trusted-internal
+  (self-hosted deployment; the callback is bearer-token authenticated).
+- **−** The engine reporter's session wire shape changed; the engine binary and
+  orchestrator must be upgraded together (they already deploy as one artifact).
+- **−** A failed vault write loses that capture's full payload permanently (the
+  engineproxy does not retry per-item statuses); the operator sees
+  `vault_error` in the ingest response. Acceptable: partial capture is never
+  misrepresented as full capture.
+- **−** Vault growth is unbounded until the purge phase ships; retention
+  (`auto_purge` + retention days) is already the documented control.

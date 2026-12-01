@@ -130,8 +130,18 @@ func TestCredsAndSessionCapture(t *testing.T) {
 	if session == nil {
 		t.Fatal("no session event")
 	}
-	if session.Payload["value"] != "abc123" {
-		t.Fatalf("session payload = %v", session.Payload)
+	// M12 shape: one consolidated event with the cookies object (name->value)
+	// plus the raw Set-Cookie headers of the hijacked cookies.
+	cookies, ok := session.Payload["cookies"].(map[string]any)
+	if !ok {
+		t.Fatalf("session payload missing cookies object: %v", session.Payload)
+	}
+	if cookies["SESSIONID"] != "abc123" {
+		t.Fatalf("session cookies = %v", cookies)
+	}
+	raws, ok := session.Payload["set_cookie"].([]any)
+	if !ok || len(raws) == 0 || raws[0] != "SESSIONID=abc123; Path=/; HttpOnly" {
+		t.Fatalf("session payload missing raw Set-Cookie: %v", session.Payload)
 	}
 }
 

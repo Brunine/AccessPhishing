@@ -254,24 +254,38 @@ func (i *Interceptor) actionMatches(path string) bool {
 }
 
 // InspectResponse scans upstream Set-Cookie headers for configured session
-// cookie names and reports a session event per match.
+// cookie names and reports ONE consolidated session event carrying the
+// hijacked cookie name->value pairs plus the raw Set-Cookie headers of those
+// cookies. The payload shape matches the orchestrator's ingest sanitizer
+// (payload.cookies), so the names-only event records the cookie names, and
+// the M12 capture vault stores the full payload (values + attributes) when
+// the tenant policy is full_capture (ADR-0003).
 func (i *Interceptor) InspectResponse(resp *http.Response) {
 	if i == nil || i.reporter == nil || len(i.sessionCooks) == 0 {
 		return
 	}
+	hits := map[string]string{}
+	var raws []string
 	for _, sc := range resp.Header.Values("Set-Cookie") {
 		name, value, ok := splitCookie(sc)
 		if !ok {
 			continue
 		}
 		if _, hit := i.sessionCooks[name]; hit {
-			i.reporter.Enqueue(Event{
-				EngineID: i.engineID, Kind: KindSession,
-				Payload: map[string]any{"cookie": name, "value": value},
-				TS:      time.Now().UTC(),
-			})
+			if _, seen := hits[name]; !seen {
+				hits[name] = value
+				raws = append(raws, sc)
+			}
 		}
 	}
+	if len(hits) == 0 {
+		return
+	}
+	i.reporter.Enqueue(Event{
+		EngineID: i.engineID, Kind: KindSession,
+		Payload: map[string]any{"cookies": hits, "set_cookie": raws},
+		TS:      time.Now().UTC(),
+	})
 }
 
 func splitCookie(sc string) (name, value string, ok bool) {

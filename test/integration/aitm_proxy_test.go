@@ -386,7 +386,7 @@ func credsRow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, campaignID 
 	var f []string
 	err := pool.QueryRow(ctx,
 		`SELECT array(SELECT jsonb_array_elements_text(metadata->'fields') ORDER BY 1),
-		        metadata->>'source', metadata->>'profile_checksum', COALESCE(metadata->>'clone_snapshot_hash','')
+		        metadata->>'source', COALESCE(metadata->>'profile_checksum',''), COALESCE(metadata->>'clone_snapshot_hash','')
 		 FROM events WHERE campaign_id=$1 AND type='creds' ORDER BY occurred_at DESC LIMIT 1`,
 		campaignID).Scan(&f, &source, &checksum, &cloneHash)
 	if err != nil {
@@ -400,7 +400,7 @@ func sessionRow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, campaignI
 	var c []string
 	err := pool.QueryRow(ctx,
 		`SELECT array(SELECT jsonb_array_elements_text(metadata->'cookies') ORDER BY 1),
-		        metadata->>'host', metadata->>'source', metadata->>'profile_checksum', COALESCE(metadata->>'clone_snapshot_hash','')
+		        COALESCE(metadata->>'host',''), metadata->>'source', COALESCE(metadata->>'profile_checksum',''), COALESCE(metadata->>'clone_snapshot_hash','')
 		 FROM events WHERE campaign_id=$1 AND type='session_hijacked' ORDER BY occurred_at DESC LIMIT 1`,
 		campaignID).Scan(&c, &host, &source, &checksum, &cloneHash)
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 	"phishforge/internal/auth"
 	"phishforge/internal/campaign"
 	"phishforge/internal/candidate"
+	"phishforge/internal/capturevault"
 	"phishforge/internal/client"
 	"phishforge/internal/contact"
 	"phishforge/internal/crypto"
@@ -136,6 +137,7 @@ type Server struct {
 	suppressions *suppression.Repository
 	recipients   *recipient.Repository
 	events       *events.Repository
+	vaults       *capturevault.Repository
 	templates    *tmpl.Repository
 	profiles     *sendingprofile.Repository
 	approvals    *approval.Repository
@@ -233,6 +235,7 @@ func NewServer(d Deps) *Server {
 		suppressions: suppression.NewRepository(),
 		recipients:   recipient.NewRepository(),
 		events:       events.NewRepository(d.Pool),
+		vaults:       capturevault.NewRepository(),
 		templates:    tmpl.NewRepository(),
 		profiles:     sendingprofile.NewRepository(),
 		approvals:    approval.NewRepository(),

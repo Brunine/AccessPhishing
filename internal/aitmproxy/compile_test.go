@@ -218,7 +218,7 @@ func TestSuccessIndicatorMatrix(t *testing.T) {
 		Upstream:           Upstream{Scheme: "https", Host: "h", Port: 443},
 	}
 
-	t.Run("cookie_set fires with cookie names", func(t *testing.T) {
+	t.Run("cookie_set fires with cookie values (ADR-0003 wire contract)", func(t *testing.T) {
 		sink := &fakeSink{}
 		in := NewInstanceFromCompiled(cookieComp, sink, nil)
 		h := http.Header{}
@@ -231,13 +231,17 @@ func TestSuccessIndicatorMatrix(t *testing.T) {
 		if call.kind != KindSession || call.token != "victim-tok" {
 			t.Fatalf("unexpected call: %+v", call)
 		}
+		// ADR-0003 reverses the proxy-side names-only boundary: the proxy ships
+		// cookie VALUES plus the raw Set-Cookie headers so ingest can vault the
+		// raw payload; sanitizeEnginePayload strips the values at ingest for
+		// capture_only tenants (the integration suite covers that boundary).
 		cookies, _ := call.payload["cookies"].(map[string]string)
-		if _, ok := cookies["cadata"]; !ok || len(cookies) != 1 {
-			t.Fatalf("expected cookie NAME cadata only, got %+v", call.payload)
+		if cookies["cadata"] != "SECRETVALUE" || len(cookies) != 1 {
+			t.Fatalf("capture wire must carry cookie values, got %+v", call.payload)
 		}
-		// The secret value must never appear anywhere in the payload.
-		if cookies["cadata"] != "" {
-			t.Fatalf("cookie value must not be carried, got %q", cookies["cadata"])
+		raws, _ := call.payload["set_cookie"].([]string)
+		if len(raws) != 1 || raws[0] != "cadata=SECRETVALUE; Path=/; HttpOnly" {
+			t.Fatalf("raw Set-Cookie header must ship for the vault, got %v", call.payload["set_cookie"])
 		}
 		if call.payload["host"] != "outlook.office.com" {
 			t.Fatalf("host should be the non-secret upstream host, got %v", call.payload["host"])
