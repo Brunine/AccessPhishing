@@ -280,6 +280,11 @@ func (s *Server) Router() http.Handler {
 				r.With(auth.RequireRole(auth.RoleAdmin)).Get("/{id}", s.getTenant)
 				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/summary", s.tenantSummary)
 				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/summary.pdf", s.tenantSummaryPDF)
+				// M12: per-tenant capture/retention policy (ADR-0003). Read is
+				// operator (own tenant unless platform admin); PATCH is admin and
+				// audited in-transaction (tenant.policy.update).
+				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/policy", s.getTenantPolicy)
+				r.With(auth.RequireRole(auth.RoleAdmin)).Patch("/{id}/policy", s.patchTenantPolicy)
 			})
 
 			// Campaigns, scoped to the principal's tenant (operator or above).
