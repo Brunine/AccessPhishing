@@ -1,8 +1,15 @@
 openapi: 3.1.0
 info:
   title: PhishForge Orchestrator API
-  version: 0.19.0
+  version: 0.20.0
   description: >
+    0.20.0 closes the M8d procurement loop: POST /domains accepts an optional
+    candidate_id linking an imported domain back to its domain candidate (which
+    is promoted to 'imported', audited with from/to), and
+    POST /engagements/{id}/candidates/{cid}/import is a convenience wrapper that
+    does the same in one call. Omitting candidate_id leaves POST /domains
+    behaviour unchanged. A candidate that is already rejected/imported is 409; a
+    cross-tenant candidate is 404.
     0.19.0 adds M8b domain hardening. (1) A worker job periodically rolls domains
     whose registration has lapsed (expires_at past) from verified/active/suspended
     to 'expired', tenant-wide, auditing each row (domain.expire) — the stored
@@ -13,8 +20,7 @@ info:
     domain lifecycle status is never changed by TLS results. (3) GET
     /engagements/{id}/domains lists the domains assigned to an engagement
     (excludes revoked assignments) with assignment_status and authorized_at.
-    No schema migration. (NB: 0.19.0 is also used by the in-flight M8a clients
-    branch; whichever merges second renumbers.)
+    No schema migration.
     0.17.0 adds M5 Phase 2: AiTM clone rendering. Proxy start now generates a
     static clone of the campaign's phishing_facet login page (fetched from the
     profile's upstream host, bounded, redirect-free), rewrites it so the login
@@ -872,6 +878,37 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "409": { description: Already rejected/imported, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
 
+  /engagements/{id}/candidates/{cid}/import:
+    post:
+      operationId: importCandidateDomain
+      summary: Import the purchased domain and close the loop (operator) — candidate -> 'imported'
+      description: >
+        Convenience wrapper over POST /domains: imports an externally purchased
+        domain and links it to candidate {cid} in one call. The request body is
+        the same manual-import body as POST /domains (a valid name is required;
+        candidate_id in the body is ignored — the path {cid} wins). On success
+        the candidate is promoted to 'imported' and the created domain is
+        returned (201). Unlike POST /domains (which is engagement-agnostic), the
+        candidate must belong to the path {id} engagement; a mismatch is 404
+        (not a leak of the candidate's existence under another engagement).
+        Idempotent against an already-imported domain name.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DomainInput" }
+            example: { name: "phish-target.example", registrar: "namecheap" }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Domain" } } } }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { description: Candidate not found in the caller's tenant or not in the path engagement, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "409": { description: Candidate not importable from its current status, or domain already exists, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+
   /registrars:
     get:
       operationId: listRegistrars
@@ -898,7 +935,10 @@ paths:
         validated as a bare domain. Lands in 'pending_verification' unless an
         explicit status (candidate|pending_purchase|pending_verification) is
         given for forward-compat. Ownership is established separately via TXT
-        verification.
+        verification. An optional candidate_id (M8d) links the import back to a
+        domain candidate, promoting it to 'imported' in the same transaction; if
+        the domain already exists for the tenant the link is reconciled against
+        the existing row instead of erroring (idempotent).
       requestBody:
         required: true
         content:
@@ -910,7 +950,8 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
-        "409": { description: Domain already exists for the tenant, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "404": { description: candidate_id not found in the caller's tenant, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "409": { description: Domain already exists for the tenant, or candidate not importable from its current status, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
     get:
       operationId: listDomains
       summary: List the caller's tenant domains, newest first (operator)
@@ -2254,6 +2295,7 @@ components:
         dns_provider:  { type: string, nullable: true }
         nameservers:   { type: array, items: { type: string } }
         notes:         { type: string, nullable: true }
+        candidate_id:  { type: string, format: uuid, nullable: true, description: "M8d: optional link to a domain candidate; on success the candidate is promoted to 'imported'. Must be a candidate in the caller's tenant (404 otherwise) in a suggested/scored/selected status (409 otherwise)." }
     DomainPatch:
       type: object
       description: Metadata + optional limited status change. name is not editable.

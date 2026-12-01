@@ -348,6 +348,10 @@ func (s *Server) Router() http.Handler {
 				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/candidates/{cid}", s.getCandidate)
 				r.With(auth.RequireRole(auth.RoleOperator)).Post("/{id}/candidates/{cid}/select", s.selectCandidate)
 				r.With(auth.RequireRole(auth.RoleOperator)).Post("/{id}/candidates/{cid}/reject", s.rejectCandidate)
+				// M8d import promotion: a convenience wrapper that imports the
+				// purchased domain and closes the loop (candidate -> imported) in
+				// one call; delegates to the same path as POST /domains.
+				r.With(auth.RequireRole(auth.RoleOperator)).Post("/{id}/candidates/{cid}/import", s.importCandidateDomain)
 			})
 
 			// M8d registrar catalog: the registrars we can obtain comparable

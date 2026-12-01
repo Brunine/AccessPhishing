@@ -70,6 +70,9 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 ## PROJECT STATE (updated 2026-11-25)
 
 ### Completed
+- M8d import promotion — candidate → inventory loop closed: `candidate_id` on
+  POST /domains + `.../candidates/{cid}/import` wrapper promote the candidate to
+  'imported' (audited); no migration, OpenAPI 0.19.0
 - M9b — merged (PR #9)
 - M10b Phase 3 — profiles validator, InstantiateFlow gate, checksum (PR #10, 8a83b7e)
 - M5 Phase 1 — AiTM reverse proxy: lifecycle + form capture (PR #11, bdd1f9a)

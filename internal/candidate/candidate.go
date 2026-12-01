@@ -108,3 +108,11 @@ func (c Candidate) CanSelect() bool {
 func (c Candidate) CanReject() bool {
 	return c.Status != StatusRejected && c.Status != StatusImported
 }
+
+// CanImport reports whether a candidate may be promoted to 'imported' when its
+// purchased domain is imported into inventory. A suggested, scored, or
+// operator-selected candidate can be imported; a rejected or already-imported
+// one cannot. It is a superset of CanSelect (which excludes 'selected').
+func (c Candidate) CanImport() bool {
+	return c.Status == StatusSuggested || c.Status == StatusScored || c.Status == StatusSelected
+}

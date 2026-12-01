@@ -13,6 +13,7 @@ import (
 
 	"phishforge/internal/audit"
 	"phishforge/internal/auth"
+	"phishforge/internal/candidate"
 	"phishforge/internal/db"
 	"phishforge/internal/dnsdiag"
 	"phishforge/internal/domain"
@@ -31,7 +32,9 @@ func validTLSStatus(s string) bool {
 }
 
 // domainCreateBody is the manual-import request body. Only name is required.
-// status, when given, is restricted to the pre-verification stages.
+// status, when given, is restricted to the pre-verification stages. candidate_id
+// optionally links the import back to a domain candidate (M8d), closing the
+// procurement loop by promoting that candidate to 'imported'.
 type domainCreateBody struct {
 	Name         string     `json:"name"`
 	Registrar    *string    `json:"registrar"`
@@ -41,6 +44,7 @@ type domainCreateBody struct {
 	DNSProvider  *string    `json:"dns_provider"`
 	Nameservers  []string   `json:"nameservers"`
 	Notes        *string    `json:"notes"`
+	CandidateID  *uuid.UUID `json:"candidate_id"` // optional; links the import to a domain candidate
 }
 
 func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +52,18 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
+	s.importDomain(w, r, b, b.CandidateID, nil)
+}
+
+// importDomain is the shared manual-import path for POST /domains and the M8d
+// convenience wrapper POST /engagements/{id}/candidates/{cid}/import. When
+// candidateID is non-nil it loads and guards the candidate, creates (or
+// idempotently re-finds) the domain, promotes the candidate to 'imported', and
+// writes both a "domain.create" (candidate_id in metadata) and a
+// "candidate.import" audit entry in one transaction. When candidateID is nil
+// the behaviour is byte-identical to the legacy manual import (no candidate
+// touched, single "domain.create" entry).
+func (s *Server) importDomain(w http.ResponseWriter, r *http.Request, b domainCreateBody, candidateID *uuid.UUID, expectedEngagementID *uuid.UUID) {
 	name := domain.NormalizeName(b.Name)
 	if !domain.ValidName(name) {
 		httpx.Problem(w, r, http.StatusBadRequest, "invalid request", "name must be a valid domain")
@@ -77,31 +93,157 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
-	d, err := s.domains.Create(r.Context(), tx, p.TenantID, p.UserID, status, domain.Input{
-		Name: name, Registrar: b.Registrar, RegisteredAt: b.RegisteredAt, ExpiresAt: b.ExpiresAt,
-		DNSProvider: b.DNSProvider, Nameservers: b.Nameservers, Notes: b.Notes,
-	})
-	if err != nil {
-		if isUniqueViolation(err) {
-			httpx.Problem(w, r, http.StatusConflict, "conflict", "domain already exists for this tenant")
+	// 1. Optional candidate load + guard, before any mutation so a non-importable
+	//    candidate (rejected/imported) rolls the whole request back (409, no
+	//    domain row). A cross-tenant candidate is ErrNotFound (404, no leak).
+	var cand candidate.Candidate
+	linkCandidate := candidateID != nil
+	if linkCandidate {
+		c, err := s.candidates.GetByIDTenantScoped(r.Context(), tx, p.TenantID, *candidateID)
+		if errors.Is(err, candidate.ErrNotFound) {
+			httpx.Problem(w, r, http.StatusNotFound, "not found", "candidate not found")
 			return
 		}
-		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "create domain")
-		return
+		if err != nil {
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "load candidate")
+			return
+		}
+		if expectedEngagementID != nil && c.EngagementID != *expectedEngagementID {
+			httpx.Problem(
+				w,
+				r,
+				http.StatusNotFound,
+				"not found",
+				"candidate not found in this engagement",
+			)
+			return
+		}
+		if !c.CanImport() {
+			detail := "candidate cannot be imported from status '" + string(c.Status) + "'"
+			switch c.Status {
+			case candidate.StatusRejected:
+				detail = "candidate already rejected"
+			case candidate.StatusImported:
+				detail = "candidate already imported"
+			}
+			httpx.Problem(w, r, http.StatusConflict, "conflict", detail)
+			return
+		}
+		cand = c
 	}
-	if err := audit.Write(r.Context(), tx, audit.Entry{
-		TenantID: p.TenantID, ActorID: p.UserID, ActorEmail: p.Email,
-		Action: "domain.create", TargetType: "domain", TargetID: d.ID.String(),
-		Metadata: map[string]any{"name": d.Name, "status": string(d.Status)},
-	}); err != nil {
-		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "audit write")
-		return
+
+	// 2. Create the domain. On a unique-name collision with a candidate link,
+	//    reconcile against the existing row instead of erroring (idempotent
+	//    re-import). We look the row up BEFORE insert so a failed INSERT never
+	//    aborts the transaction mid-flight.
+	in := domain.Input{
+		Name: name, Registrar: b.Registrar, RegisteredAt: b.RegisteredAt, ExpiresAt: b.ExpiresAt,
+		DNSProvider: b.DNSProvider, Nameservers: b.Nameservers, Notes: b.Notes,
 	}
+	var (
+		d       domain.Domain
+		created bool
+	)
+	if linkCandidate {
+		existing, gerr := s.domains.GetByName(r.Context(), tx, p.TenantID, name)
+		switch {
+		case gerr == nil:
+			d = existing // domain already imported; link the candidate to it.
+		case errors.Is(gerr, domain.ErrNotFound):
+			d, err = s.domains.Create(r.Context(), tx, p.TenantID, p.UserID, status, in)
+			if err != nil {
+				if isUniqueViolation(err) {
+					httpx.Problem(w, r, http.StatusConflict, "conflict", "domain already exists for this tenant")
+					return
+				}
+				httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "create domain")
+				return
+			}
+			created = true
+		default:
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "load domain")
+			return
+		}
+	} else {
+		d, err = s.domains.Create(r.Context(), tx, p.TenantID, p.UserID, status, in)
+		if err != nil {
+			if isUniqueViolation(err) {
+				httpx.Problem(w, r, http.StatusConflict, "conflict", "domain already exists for this tenant")
+				return
+			}
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "create domain")
+			return
+		}
+		created = true
+	}
+
+	// 3. Audit the creation only when a row was actually inserted.
+	if created {
+		meta := map[string]any{"name": d.Name, "status": string(d.Status)}
+		if linkCandidate {
+			meta["candidate_id"] = cand.ID.String()
+		}
+		if err := audit.Write(r.Context(), tx, audit.Entry{
+			TenantID: p.TenantID, ActorID: p.UserID, ActorEmail: p.Email,
+			Action: "domain.create", TargetType: "domain", TargetID: d.ID.String(),
+			Metadata: meta,
+		}); err != nil {
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "audit write")
+			return
+		}
+	}
+
+	// 4. Promote the candidate (-> imported) and audit the linkage.
+	if linkCandidate {
+		upd, err := s.candidates.SetStatusByID(r.Context(), tx, p.TenantID, cand.ID, candidate.StatusImported)
+		if err != nil {
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "promote candidate")
+			return
+		}
+		if err := audit.Write(r.Context(), tx, audit.Entry{
+			TenantID: p.TenantID, ActorID: p.UserID, ActorEmail: p.Email,
+			Action: "candidate.import", TargetType: "domain_candidate", TargetID: cand.ID.String(),
+			Metadata: map[string]any{
+				"engagement_id": cand.EngagementID.String(), "name": cand.Name,
+				"domain_id": d.ID.String(), "from": string(cand.Status), "to": string(upd.Status),
+			},
+		}); err != nil {
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "audit write")
+			return
+		}
+	}
+
 	if err := tx.Commit(r.Context()); err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "commit")
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, d)
+}
+
+// importCandidateDomain is the M8d convenience wrapper
+// POST /engagements/{id}/candidates/{cid}/import: it imports a purchased domain
+// and links it to candidate {cid} in one call, delegating to the same
+// transactional import path as POST /domains with candidate_id in the body. A
+// valid name must be supplied in the body (400 otherwise). The path {cid} wins
+// over any candidate_id in the body.
+func (s *Server) importCandidateDomain(w http.ResponseWriter, r *http.Request) {
+	engagementID, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+
+	cid, ok := parseUUIDParam(w, r, "cid")
+	if !ok {
+		return
+	}
+
+	var b domainCreateBody
+	if !decode(w, r, &b) {
+		return
+	}
+
+	b.CandidateID = &cid
+	s.importDomain(w, r, b, &cid, &engagementID)
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
