@@ -41,8 +41,9 @@ type Row struct {
 	CapturedAt  time.Time
 }
 
-// Repository inserts capture_vault rows. Exports and the purge job arrive in
-// later M12 phases; this phase is write-only.
+// Repository inserts and reads capture_vault rows. The session read methods
+// back the M12 sessions list/export endpoints; the purge job remains a
+// later M12 phase.
 type Repository struct{}
 
 // NewRepository returns a capture-vault repository.
@@ -63,4 +64,99 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)`
 		return fmt.Errorf("capturevault: insert: %w", err)
 	}
 	return nil
+}
+
+// SessionSummary is one captured session for the metadata-only list. It is
+// read from capture_vault JOIN events WITHOUT decryption: cookie NAMES come
+// from the names-only event metadata, values are never touched here
+// (ADR-0003 rule 6 — the list stays metadata-only).
+type SessionSummary struct {
+	ID          uuid.UUID
+	RecipientID uuid.UUID
+	ContactID   *uuid.UUID // nil when the recipient has no contact
+	Host        string     // upstream login host; empty for engine-source rows
+	CookieNames []string
+	CapturedAt  time.Time
+}
+
+// SessionCipher is one encrypted session row prepared for export. TenantID
+// travels with the row: the per-tenant HKDF key selects the cipher.
+type SessionCipher struct {
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	PayloadEnc string
+	CapturedAt time.Time
+}
+
+// ListSessions returns the campaign's full-capture session rows, oldest
+// first, tenant- and campaign-scoped. Cookie names are read from the
+// names-only event metadata (zero decryption); an empty campaign returns an
+// empty slice.
+func (r *Repository) ListSessions(ctx context.Context, q db.Querier, tenantID, campaignID uuid.UUID) ([]SessionSummary, error) {
+	const sql = `
+SELECT v.id, v.recipient_id, e.contact_id,
+       COALESCE(e.metadata->>'host',''),
+       array(SELECT jsonb_array_elements_text(e.metadata->'cookies') ORDER BY 1),
+       v.captured_at
+FROM capture_vault v
+JOIN events e ON e.id = v.event_id
+WHERE v.tenant_id = $1 AND v.campaign_id = $2 AND v.kind = 'session'
+ORDER BY v.captured_at, v.id`
+	rows, err := q.Query(ctx, sql, tenantID, campaignID)
+	if err != nil {
+		return nil, fmt.Errorf("capturevault: list sessions: %w", err)
+	}
+	defer rows.Close()
+	out := []SessionSummary{}
+	for rows.Next() {
+		var (
+			sum     SessionSummary
+			contact uuid.NullUUID
+			names   []string
+		)
+		if err := rows.Scan(&sum.ID, &sum.RecipientID, &contact, &sum.Host, &names, &sum.CapturedAt); err != nil {
+			return nil, fmt.Errorf("capturevault: scan session: %w", err)
+		}
+		if contact.Valid {
+			id := contact.UUID
+			sum.ContactID = &id
+		}
+		if names == nil {
+			names = []string{}
+		}
+		sum.CookieNames = names
+		out = append(out, sum)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("capturevault: iterate sessions: %w", err)
+	}
+	return out, nil
+}
+
+// SessionCiphertexts returns the campaign's encrypted session rows, oldest
+// first, tenant- and campaign-scoped. It carries ciphertext only; decryption
+// happens exclusively in the audited export handler.
+func (r *Repository) SessionCiphertexts(ctx context.Context, q db.Querier, tenantID, campaignID uuid.UUID) ([]SessionCipher, error) {
+	const sql = `
+SELECT id, tenant_id, payload_enc, captured_at
+FROM capture_vault
+WHERE tenant_id = $1 AND campaign_id = $2 AND kind = 'session'
+ORDER BY captured_at, id`
+	rows, err := q.Query(ctx, sql, tenantID, campaignID)
+	if err != nil {
+		return nil, fmt.Errorf("capturevault: session ciphertexts: %w", err)
+	}
+	defer rows.Close()
+	out := []SessionCipher{}
+	for rows.Next() {
+		var row SessionCipher
+		if err := rows.Scan(&row.ID, &row.TenantID, &row.PayloadEnc, &row.CapturedAt); err != nil {
+			return nil, fmt.Errorf("capturevault: scan ciphertext: %w", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("capturevault: iterate ciphertexts: %w", err)
+	}
+	return out, nil
 }

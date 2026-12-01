@@ -315,6 +315,11 @@ func (s *Server) Router() http.Handler {
 				r.Get("/{id}/report", s.campaignReport)
 				r.Get("/{id}/report.csv", s.campaignReportCSV)
 				r.Get("/{id}/report.pdf", s.campaignReportPDF)
+				// M12 Phase C: full-capture session metadata (operator) + the
+				// audited Netscape cookie-jar export — values leave the vault
+				// only through the audited export path (ADR-0003).
+				r.Get("/{id}/sessions", s.campaignSessions)
+				r.Get("/{id}/sessions/export", s.campaignSessionsExport)
 			})
 
 			// M8a clients: first-class customer records. CRUD is operator
