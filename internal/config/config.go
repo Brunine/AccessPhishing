@@ -64,6 +64,12 @@ type Config struct {
 	// derived tls_status flips from 'valid' to 'expiring' during diagnostics.
 	DomainTLSExpiringThreshold time.Duration
 
+	// Capture vault purge (M12, ADR-0003). The worker periodically hard-deletes
+	// full-capture vault rows past the tenant's credential/session retention
+	// days when auto_purge is on.
+	VaultPurgeInterval time.Duration
+	VaultPurgeDisabled bool
+
 	// M5 AiTM proxy: the TCP port range the in-process reverse proxies bind,
 	// one listener per running campaign. AITMPROXY_PORT_RANGE is "min-max".
 	AITMProxyPortMin int
@@ -148,6 +154,9 @@ func Load() (Config, error) {
 		DomainExpiryRollInterval:   getenvDuration("DOMAIN_EXPIRY_ROLL_INTERVAL", time.Hour),
 		DomainExpiryRollDisabled:   getenv("DOMAIN_EXPIRY_ROLL_DISABLED", "false") == "true",
 		DomainTLSExpiringThreshold: getenvDuration("DOMAIN_TLS_EXPIRING_THRESHOLD", 30*24*time.Hour),
+
+		VaultPurgeInterval: getenvDuration("VAULT_PURGE_INTERVAL", time.Hour),
+		VaultPurgeDisabled: getenv("VAULT_PURGE_DISABLED", "false") == "true",
 
 		QRSize:    getenvInt("QR_SIZE", 256),
 		QRECLevel: getenv("QR_EC_LEVEL", "M"),
