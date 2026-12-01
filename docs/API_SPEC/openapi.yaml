@@ -888,7 +888,10 @@ paths:
         the same manual-import body as POST /domains (a valid name is required;
         candidate_id in the body is ignored — the path {cid} wins). On success
         the candidate is promoted to 'imported' and the created domain is
-        returned (201). Idempotent against an already-imported domain name.
+        returned (201). Unlike POST /domains (which is engagement-agnostic), the
+        candidate must belong to the path {id} engagement; a mismatch is 404
+        (not a leak of the candidate's existence under another engagement).
+        Idempotent against an already-imported domain name.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
@@ -903,7 +906,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
-        "404": { description: Candidate not found in the caller's tenant, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "404": { description: Candidate not found in the caller's tenant or not in the path engagement, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
         "409": { description: Candidate not importable from its current status, or domain already exists, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
 
   /registrars:

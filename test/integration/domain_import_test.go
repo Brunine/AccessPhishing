@@ -206,4 +206,36 @@ func TestCandidateImportConvenience(t *testing.T) {
 	if code, b := do(t, base, http.MethodPost, path, opTok, map[string]any{}); code != http.StatusBadRequest {
 		t.Fatalf("convenience missing name: want 400, got %d (%s)", code, b)
 	}
+
+	// An engagement mismatch in the path returns 404 and leaves the candidate untouched.
+	engB := seedAuthorizedEngagement(t, ctx, pool, tn.ID, opID)
+	other := seedCandidate(t, ctx, pool, tn.ID, engB, opID, "mispath.com", "selected")
+
+	wrongPath := "/api/v1/engagements/" + engID.String() +
+		"/candidates/" + other.String() + "/import"
+
+	if code, b := do(t, base, http.MethodPost, wrongPath, opTok, map[string]any{
+		"name": "mispath.com",
+	}); code != http.StatusNotFound {
+		t.Fatalf("engagement mismatch: want 404, got %d (%s)", code, b)
+	}
+
+	if s := candidateStatus(t, ctx, pool, other); s != "selected" {
+		t.Fatalf("mismatched candidate must remain selected, got %q", s)
+	}
+
+	if n := count(t, ctx, pool,
+		`SELECT count(*) FROM domains WHERE tenant_id=$1 AND name='mispath.com'`,
+		tn.ID,
+	); n != 0 {
+		t.Fatalf("mismatched import must not create a domain, got %d rows", n)
+	}
+
+	if n := count(t, ctx, pool,
+		`SELECT count(*) FROM audit_log WHERE tenant_id=$1
+		AND action='candidate.import' AND target_id=$2`,
+		tn.ID, other.String(),
+	); n != 0 {
+		t.Fatalf("mismatched import must not write candidate.import audit, got %d entries", n)
+	}
 }

@@ -52,7 +52,7 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	s.importDomain(w, r, b, b.CandidateID)
+	s.importDomain(w, r, b, b.CandidateID, nil)
 }
 
 // importDomain is the shared manual-import path for POST /domains and the M8d
@@ -63,7 +63,7 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 // "candidate.import" audit entry in one transaction. When candidateID is nil
 // the behaviour is byte-identical to the legacy manual import (no candidate
 // touched, single "domain.create" entry).
-func (s *Server) importDomain(w http.ResponseWriter, r *http.Request, b domainCreateBody, candidateID *uuid.UUID) {
+func (s *Server) importDomain(w http.ResponseWriter, r *http.Request, b domainCreateBody, candidateID *uuid.UUID, expectedEngagementID *uuid.UUID) {
 	name := domain.NormalizeName(b.Name)
 	if !domain.ValidName(name) {
 		httpx.Problem(w, r, http.StatusBadRequest, "invalid request", "name must be a valid domain")
@@ -106,6 +106,16 @@ func (s *Server) importDomain(w http.ResponseWriter, r *http.Request, b domainCr
 		}
 		if err != nil {
 			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "load candidate")
+			return
+		}
+		if expectedEngagementID != nil && c.EngagementID != *expectedEngagementID {
+			httpx.Problem(
+				w,
+				r,
+				http.StatusNotFound,
+				"not found",
+				"candidate not found in this engagement",
+			)
 			return
 		}
 		if !c.CanImport() {
@@ -217,16 +227,23 @@ func (s *Server) importDomain(w http.ResponseWriter, r *http.Request, b domainCr
 // valid name must be supplied in the body (400 otherwise). The path {cid} wins
 // over any candidate_id in the body.
 func (s *Server) importCandidateDomain(w http.ResponseWriter, r *http.Request) {
+	engagementID, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+
 	cid, ok := parseUUIDParam(w, r, "cid")
 	if !ok {
 		return
 	}
+
 	var b domainCreateBody
 	if !decode(w, r, &b) {
 		return
 	}
+
 	b.CandidateID = &cid
-	s.importDomain(w, r, b, &cid)
+	s.importDomain(w, r, b, &cid, &engagementID)
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
