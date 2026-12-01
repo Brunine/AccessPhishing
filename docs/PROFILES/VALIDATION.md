@@ -1,4 +1,4 @@
-# Application Profile — Validation Rules (v1)
+# Application Profile — Validation Rules (v1 / v2)
 
 Numbered, machine-checkable rules the Phase 3 parser MUST enforce. Each rule has
 a stable ID and a severity:
@@ -13,6 +13,12 @@ together (as `engineconfig.ValidationError` does today), not stop at the first.
 Field references below use the paths from [SCHEMA.md](./SCHEMA.md). Every rule
 references a field that exists in the schema.
 
+Schema v2 (M12 Phase E) accepts `version: 2` documents alongside v1. The v2-only
+keys (`hosts`, `proxy.sub_filters`, `session.token_capture`) join the known key
+sets only for v2 — on a v1 document they fail `SCHEMA-UNKNOWN-KEY` exactly like
+any other unrecognized key. A v2 document must still satisfy every v1 rule
+below (sections, metadata, auth, session shape, secrets).
+
 ---
 
 ## Document & schema
@@ -20,9 +26,9 @@ references a field that exists in the schema.
 | ID | Severity | Rule |
 |---|---|---|
 | `SCHEMA-VERSION-REQUIRED` | error | `version` is present and is an integer. |
-| `SCHEMA-VERSION-UNSUPPORTED` | error | `version == 1`. A v1 parser rejects any other version rather than best-effort parsing. |
+| `SCHEMA-VERSION-UNSUPPORTED` | error | `version` ∈ {`1`, `2`} (v2 since M12 Phase E). The parser rejects any other version rather than best-effort parsing. |
 | `SCHEMA-SIZE-LIMIT` | error | Raw YAML document <= 64 KiB (mirrors `engineconfig.MaxConfigBytes`). |
-| `SCHEMA-UNKNOWN-KEY` | error | No unrecognized key except under the `x-` namespace (SCHEMA.md §7). |
+| `SCHEMA-UNKNOWN-KEY` | error | No unrecognized key except under the `x-` namespace (SCHEMA.md §7). The key sets are version-aware: the v2-only keys (`hosts`, `proxy.sub_filters`, `session.token_capture`) are unrecognized on a v1 document. |
 | `SCHEMA-SECTIONS-REQUIRED` | error | `metadata`, `auth`, `session`, `mfa`, `phishing_facet` are all present. |
 
 ## metadata
@@ -103,6 +109,57 @@ bounded and injection-free.
 | `PROXY-FORMACTION-SIZE` | error | `proxy.form_action_contains` <= 256 chars. |
 | `PROXY-MAXBODY-RANGE` | error | `proxy.max_body_bytes` ∈ [0, 1048576] (mirrors `Capture.MaxBodyBytes`). |
 
+## hosts (v2, optional)
+
+Top-level `hosts[]` alternates. The `phishing_facet.login_page_url` host is the
+implicit primary and always leads the effective host set; every declared host
+forwards to the SAME single upstream origin (v2 has no per-host upstreams).
+
+| ID | Severity | Rule |
+|---|---|---|
+| `HOSTS-COUNT` | error | `hosts` has <= 8 entries. |
+| `HOSTS-SYNTAX` | error | Each entry is a plain dotted FQDN: labels of `[a-zA-Z0-9-]`, at least two labels, <= 253 chars — no scheme, port, path, or wildcard. |
+| `HOSTS-DUPLICATE` | error | Entries are unique (case-insensitive). |
+| `HOSTS-PRIMARY-DUPLICATE` | error | No entry re-declares the `login_page_url` host (declaring the implicit primary is redundant). |
+
+## proxy.sub_filters (v2, optional)
+
+Live response-rewrite rules the proxy applies in `ModifyResponse` — after
+success detection and token extraction, so both see the original body.
+`match`/`replace` are RE2 with `$1`/`${name}` group expansion; matching is
+scoped to the response's media type (default `text/html`), and bodies are
+capped at 2 MiB — larger or compressed (non-identity `Content-Encoding`)
+bodies pass through unrewritten.
+
+| ID | Severity | Rule |
+|---|---|---|
+| `SUBFILTER-COUNT` | error | `proxy.sub_filters` has <= 32 entries. |
+| `SUBFILTER-MATCH-REQUIRED` | error | Each entry is a mapping with a present, non-empty `match`. |
+| `SUBFILTER-MATCH-SYNTAX` | error | `match` is valid RE2 and <= 512 chars. |
+| `SUBFILTER-REPLACE-REQUIRED` | error | `replace` is present and a string (it may be an empty string). |
+| `SUBFILTER-REPLACE-SIZE` | error | `replace` <= 4096 chars. |
+| `SUBFILTER-CONTENT-TYPE` | error | `content_types` (optional) has <= 8 entries, each matching `type/subtype` (lowercased at compile). |
+
+## session.token_capture (v2, optional)
+
+Response-side token extractors evaluated against the SUCCESS response and
+shipped policy-blind in the session payload as `tokens` (values stripped from
+the names-only event at ingest; vaulted encrypted for full_capture tenants).
+Cookie tokens remain `token_locations`' job.
+
+| ID | Severity | Rule |
+|---|---|---|
+| `TOKENCAP-COUNT` | error | `session.token_capture` has <= 16 entries. |
+| `TOKENCAP-NAME` | error | `name` is required, matches `^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`, and is unique across `token_capture`. |
+| `TOKENCAP-IN` | error | `in` ∈ {`body`,`header`} (cookies are handled by `token_locations`). |
+| `TOKENCAP-HEADER` | error | When `in: header`, `header` is required and matches `^[A-Za-z0-9-]{1,64}$`; when `in: body`, `header` must be omitted. |
+| `TOKENCAP-MATCH-REQUIRED` | error | `match` is present and non-empty. |
+| `TOKENCAP-MATCH-SYNTAX` | error | `match` is valid RE2 and <= 512 chars. |
+| `TOKENCAP-GROUP` | error | `group` (optional) is an integer in 0..8 (0 = whole match). |
+
+`token_capture` entries are also subject to `SECRETS-NO-VALUES` (shape, never
+values) and the `SECRETS-NO-CREDS` key scan like every other entry.
+
 ## Secrets (hard rules)
 
 | ID | Severity | Rule |
@@ -123,3 +180,13 @@ bounded and injection-free.
 - **Fail closed everywhere:** `AUTH-METHOD-REQUIRED`, `AUTH-METHOD-KNOWN`,
   `MFA-MODE-KNOWN`, `SCHEMA-VERSION-UNSUPPORTED`, `SCHEMA-UNKNOWN-KEY` all
   reject rather than guess.
+- **v2 rewriting is bounded:** sub_filters are RE2-only, media-type-scoped,
+  byte-capped, and applied AFTER success detection — the proxy never rewrites
+  a body it could not read in full, and compressed bodies pass through
+  untouched.
+- **v2 tokens are names-only in events:** `token_capture` values ride the same
+  policy-blind → ingest-sanitized → vault-encrypted path as cookie values; the
+  events table only ever sees token NAMES.
+- **v2 multi-host is shape, not routing:** `hosts[]` alternates all forward to
+  the single `login_page_url` upstream; they exist for clone-link rewriting and
+  the future TLS name set, never per-host upstreams.

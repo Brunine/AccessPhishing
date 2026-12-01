@@ -399,8 +399,8 @@ func readBodyCapped(w http.ResponseWriter, r *http.Request, limit int64) ([]byte
 }
 
 // sanitizeEnginePayload enforces the capture-only boundary. Captured values
-// never reach the events table; only NAMES (form fields, cookie names) and a
-// non-secret host survive. Unknown keys are dropped.
+// never reach the events table; only NAMES (form fields, cookie names, token
+// names) and a non-secret host survive. Unknown keys are dropped.
 func sanitizeEnginePayload(evType events.Type, raw json.RawMessage) (map[string]any, error) {
 	out := map[string]any{}
 	if len(raw) == 0 {
@@ -437,6 +437,21 @@ func sanitizeEnginePayload(evType events.Type, raw json.RawMessage) (map[string]
 			}
 			sort.Strings(names)
 			out["cookies"] = names
+		}
+		// token_capture values (schema v2) follow the same names-only rule:
+		// only the captured token NAMES survive here; the values stay in
+		// process memory and the encrypted capture vault (full_capture).
+		var tokens map[string]string
+		if t, ok := in["tokens"]; ok && len(t) > 0 {
+			if err := json.Unmarshal(t, &tokens); err != nil {
+				return nil, errors.New("payload.tokens must be an object of name=value")
+			}
+			names := make([]string, 0, len(tokens))
+			for name := range tokens {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			out["tokens"] = names
 		}
 		var host string
 		if h, ok := in["host"]; ok {

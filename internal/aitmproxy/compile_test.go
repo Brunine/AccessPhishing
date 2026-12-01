@@ -291,3 +291,121 @@ func TestSuccessIndicatorMatrix(t *testing.T) {
 		}
 	})
 }
+
+// --- schema v2 compilation (SCHEMA.md §10) ---
+
+// v2Form extends baseForm with every v2-only surface: hosts alternates,
+// proxy.sub_filters, and session.token_capture (body + header rules).
+const v2Form = `{
+  "version":2,
+  "metadata":{"name":"owa-v2"},
+  "auth":{
+    "login_path":"/owa/auth/logon.aspx",
+    "method":"form",
+    "fields":[
+      {"selector":"input[name=username]","upstream_field":"username","capture":true},
+      {"selector":"input[name=password]","upstream_field":"password","capture":true}
+    ]
+  },
+  "session":{
+    "success_indicators":[{"type":"cookie_set","name":"cadata"}],
+    "token_locations":[{"in":"cookie","name":"cadata"}],
+    "token_capture":[
+      {"name":"csrf_token","in":"body","match":"csrf=([A-Za-z0-9-]+)","group":1},
+      {"name":"request_id","in":"header","header":"X-Request-Id","match":"REQ-([A-Za-z0-9-]+)","group":1}
+    ]
+  },
+  "mfa":{"mode":"none"},
+  "phishing_facet":{"login_page_url":"https://outlook.office.com/owa/auth/logon.aspx","clone_strategy":"mirror","asset_policy":"proxy"},
+  "proxy":{"token_query_key":"_pft","sub_filters":[{"match":"acme\\.example\\.com","replace":"tenant.example.com","content_types":["text/html","application/json"]}]},
+  "hosts":["mail.example.com","ALT.example.com"]
+}`
+
+// TestCompileV2 pins the v2 mapping: hosts (primary first, alternates
+// lowercased and duplicate-free), sub_filters (compiled RE2 + lowercased
+// content types),
+// token_capture rules (group/header), and NeedsBody forced by a body rule.
+func TestCompileV2(t *testing.T) {
+	c, err := Compile(specFromJSON(t, v2Form))
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if c.SchemaVersion != 2 {
+		t.Fatalf("SchemaVersion: want 2, got %d", c.SchemaVersion)
+	}
+	wantHosts := []string{"outlook.office.com", "mail.example.com", "alt.example.com"}
+	if !reflect.DeepEqual(c.Hosts, wantHosts) {
+		t.Fatalf("Hosts: want %v, got %v", wantHosts, c.Hosts)
+	}
+	if alt := c.Alternates(); !reflect.DeepEqual(alt, []string{"mail.example.com", "alt.example.com"}) {
+		t.Fatalf("Alternates: want [mail.example.com alt.example.com], got %v", alt)
+	}
+	if len(c.SubFilters) != 1 {
+		t.Fatalf("SubFilters: want 1, got %d", len(c.SubFilters))
+	}
+	sf := c.SubFilters[0]
+	if sf.Match == nil || sf.Match.String() != `acme\.example\.com` {
+		t.Fatalf("SubFilters[0].Match: got %v", sf.Match)
+	}
+	if string(sf.Replace) != "tenant.example.com" {
+		t.Fatalf("SubFilters[0].Replace: got %q", string(sf.Replace))
+	}
+	if !reflect.DeepEqual(sf.ContentTypes, []string{"text/html", "application/json"}) {
+		t.Fatalf("SubFilters[0].ContentTypes: got %v", sf.ContentTypes)
+	}
+	if len(c.TokenCapture) != 2 {
+		t.Fatalf("TokenCapture: want 2, got %d", len(c.TokenCapture))
+	}
+	tc0, tc1 := c.TokenCapture[0], c.TokenCapture[1]
+	if tc0.Name != "csrf_token" || tc0.In != TokenInBody || tc0.Group != 1 || tc0.Re == nil {
+		t.Fatalf("TokenCapture[0]: got %+v", tc0)
+	}
+	if tc1.Name != "request_id" || tc1.In != TokenInHeader || tc1.Header != "X-Request-Id" || tc1.Group != 1 || tc1.Re == nil {
+		t.Fatalf("TokenCapture[1]: got %+v", tc1)
+	}
+	if !c.NeedsBody {
+		t.Fatalf("a body token_capture rule must force NeedsBody")
+	}
+}
+
+// TestCompileV2FailClosed proves Compile refuses every malformed v2 token
+// capture rule instead of producing a half-configured proxy.
+func TestCompileV2FailClosed(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(m map[string]any)
+	}{
+		{"header-rule-without-header", func(m map[string]any) {
+			m["session"].(map[string]any)["token_capture"] = []any{
+				map[string]any{"name": "rid", "in": "header", "match": "x"},
+			}
+		}},
+		{"bad-regex", func(m map[string]any) {
+			m["session"].(map[string]any)["token_capture"] = []any{
+				map[string]any{"name": "b", "in": "body", "match": "[a-"},
+			}
+		}},
+		{"group-out-of-range", func(m map[string]any) {
+			m["session"].(map[string]any)["token_capture"] = []any{
+				map[string]any{"name": "g", "in": "body", "match": "x", "group": 9.0},
+			}
+		}},
+		{"bad-in", func(m map[string]any) {
+			m["session"].(map[string]any)["token_capture"] = []any{
+				map[string]any{"name": "q", "in": "query", "match": "x"},
+			}
+		}},
+		{"duplicate-host", func(m map[string]any) {
+			m["hosts"] = []any{"mail.example.com", "MAIL.example.com"}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := specFromJSON(t, v2Form)
+			tc.mutate(m)
+			if _, err := Compile(m); err == nil {
+				t.Fatalf("compile must fail closed on %s", tc.name)
+			}
+		})
+	}
+}

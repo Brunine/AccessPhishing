@@ -1,8 +1,8 @@
-# Application Profile Schema v1
+# Application Profile Schema (v1 / v2)
 
-> **Status:** M10b Phase 2 — DESIGN ONLY. This document defines the contract; no
-> parser, migration, or handler exists yet (Phase 3). The AiTM reverse proxy
-> (M5, NOT STARTED) is the primary runtime consumer; the template/LLM layer
+> **Status:** Implemented: M10b Phase 3 parser/validation, M5 AiTM reverse proxy,
+> and M12 Phase E schema v2. This document defines the contract. The proxy is
+> the primary runtime consumer; the template/LLM layer
 > (M6) consumes the `phishing_facet` section only.
 
 An **application profile** describes how to phish and proxy one target web
@@ -41,8 +41,9 @@ These are binding on the parser (Phase 3) and on this schema:
    keys *anywhere else* are a validation error (`SCHEMA-UNKNOWN-KEY`). This is a
    deliberate, documented deviation from `engineconfig`'s blanket
    unknown-field rejection — see §7.
-5. **Versioned.** `version` is a required integer. v1 parsers reject any
-   `version` they do not implement (`SCHEMA-VERSION-UNSUPPORTED`) rather than
+5. **Versioned.** `version` is a required integer. The parser rejects any
+   `version` it does not implement (`SCHEMA-VERSION-UNSUPPORTED`); it accepts
+   exactly {1, 2} (v2 since M12 Phase E) rather than
    best-effort parsing a future shape.
 
 ---
@@ -183,7 +184,8 @@ proxy-unsupported — `MFA-MODE-UNSUPPORTED`, error). Flagged as an open questio
 
 Compiled directly into the M5 engine `Capture` config
 ([engineconfig.Capture](../../internal/engineconfig/engineconfig.go)). Present so
-a profile is a complete proxy contract.
+a profile is a complete proxy contract. Schema v2 adds live response-rewriting
+`sub_filters` (§10.2).
 
 | Key | Type | Req | Rule | Maps to |
 |---|---|---|---|---|
@@ -254,7 +256,9 @@ This is the load-bearing contract. It is pinned to how creds metadata is written
    `in: cookie` → `Capture.SessionCookies`; a hijack produces a
    `session_hijacked` event whose metadata is
    `{ "cookies": ["X-OWA-CANARY"], "host": "...", "source": "engine" }` —
-   again **names and a non-secret host only**, never cookie values.
+   again **names and a non-secret host only**, never cookie values. Schema v2's
+   `token_capture` adds the same shape under `"tokens"` (token NAMES here;
+   the values ride the policy-blind vault path).
 
 **Consequence for schema design:** a profile can only ever cause a field's
 *name* to be recorded. There is no profile key that can cause a raw value to be
@@ -366,3 +370,110 @@ bound to no authorized engagement, and vice versa.
 
 See [VALIDATION.md](./VALIDATION.md) for the numbered rule set and
 [examples/owa.yaml](./examples/owa.yaml) for a complete profile.
+
+---
+
+## 10. Schema v2 (M12 Phase E)
+
+Version 2 is accepted alongside v1. A v2 document must still satisfy every v1
+rule (sections, metadata, auth, session shape, secrets); v2 only ADDS the three
+capabilities below. On a v1 document the v2-only keys are unknown keys
+(`SCHEMA-UNKNOWN-KEY`, error) — the known key sets are version-aware. No DB
+migration is needed: `version` lives inside the JSONB `spec`, and the row's
+`version` column is stamped from the parsed document by the existing import
+path (`handlers_profiles.go`).
+
+### 10.1 `hosts` (top-level, optional, up to 8)
+
+```yaml
+version: 2
+
+phishing_facet:
+  login_page_url: https://outlook.office.com/owa/auth/logon.aspx
+
+hosts:                          # optional alternates, <= 8, plain FQDNs
+  - signin.microsoft.com
+  - login.microsoftonline.com
+```
+
+Semantics:
+
+- The effective host set is the `login_page_url` host (the **primary**, always
+  first) followed by the declared alternates — lowercased, deduped.
+- All hosts forward to the SAME single upstream origin. v2 has no per-host
+  upstreams; alternates exist so clone rewriting treats sibling-host links and
+  assets as internal (`internalPath` / `rewriteAsset`), and so a future TLS
+  exposure layer (M13 candidate) knows the name set.
+- Re-declaring the primary fails (`HOSTS-PRIMARY-DUPLICATE`, error).
+- `Compiled.Hosts` carries the effective set (primary first);
+  `Compiled.Alternates()` the declared ones.
+
+### 10.2 `proxy.sub_filters` (optional, up to 32)
+
+```yaml
+proxy:
+  sub_filters:
+    - match: 'outlook\.office\.com'
+      replace: 'phish.example.com'
+      content_types:            # optional; default ["text/html"]
+        - text/html
+```
+
+Semantics and limitations:
+
+- Applied LIVE in the proxy's `ModifyResponse` — deliberately separate from the
+  static clone transform (that one shapes the generation-time clone;
+  sub_filters shape every passthrough response).
+- `match` is RE2 (Go `regexp`), <= 512 chars; `replace` is RE2 replacement
+  syntax with `$1`/`${name}` group expansion, <= 4096 chars. Rules run
+  sequentially in declared order over the buffered body.
+- Scoped by media type: the response `Content-Type` is parameter-stripped and
+  lowercased, then matched against `content_types` (default `["text/html"]`,
+  lowercased/deduped at compile). No match → no rewrite.
+- Bounded: bodies larger than 2 MiB (`MaxSubfilterBodyBytes`) or compressed
+  (any `Content-Encoding` other than `identity`) pass through UNREWRITTEN.
+  A body is rewritten only when it was read in full — a truncated prefix is
+  never swapped.
+- Ordered AFTER success detection and token extraction on purpose: indicators
+  and tokens always see the original body, so the proxy's own replacements can
+  never mangle a captured value.
+- When a `body_regex` indicator (or an `in: body` token rule) forces the
+  capture-bounded read (`max_body_bytes`, default 64 KiB), rewriting shares
+  that cap — bodies between the capture cap and 2 MiB then pass through
+  unrewritten.
+
+### 10.3 `session.token_capture` (optional, up to 16)
+
+```yaml
+session:
+  token_capture:
+    - name: bearer_token       # [A-Za-z_][A-Za-z0-9_.-]{0,63}, unique
+      in: header               # body | header
+      header: X-Auth-Token     # required for in=header; omitted for in=body
+      match: 'Bearer\s+(\S+)'  # RE2, <= 512 chars
+      group: 1                 # optional, 0..8 (0 = whole match)
+    - name: session_id
+      in: body
+      match: '"sessionId":"([^"]+)"'
+      group: 1
+```
+
+Semantics:
+
+- Evaluated against the SUCCESS response (after an indicator matched). `in:
+  header` matches the named response header's first value; `in: body` matches
+  the bounded body (which is always read when an `in: body` rule exists — the
+  compiler sets `NeedsBody` for it).
+- Extracted values are merged into the session payload as
+  `"tokens": {name: value}`. Policy-blind as everywhere else: the proxy always
+  ships values; ingest strips them from the names-only event (token NAMES
+  survive, like cookie names) and vaults the full payload AES-256-GCM-encrypted
+  for full_capture tenants (M12, ADR-0003).
+- Compressed bodies are never decoded, so `in: body` rules cannot match them.
+- A rule that does not match contributes nothing; a missing token never blocks
+  the session event.
+- Cookie tokens remain `token_locations`' job (`in: cookie`); `token_capture`
+  is for bearer/header tokens and values embedded in response bodies.
+
+See [VALIDATION.md](./VALIDATION.md) for the numbered v2 rule set (hosts /
+`proxy.sub_filters` / `session.token_capture` sections).

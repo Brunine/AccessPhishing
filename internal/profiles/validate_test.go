@@ -99,7 +99,8 @@ func TestValidate_RuleMatrix(t *testing.T) {
 		cleanOfErr bool   // when wantSev == warn, assert no error-severity
 	}{
 		{"SCHEMA-VERSION-REQUIRED", func(m map[string]any) { delete(m, "version") }, "SCHEMA-VERSION-REQUIRED", "error", false},
-		{"SCHEMA-VERSION-UNSUPPORTED", func(m map[string]any) { m["version"] = 2 }, "SCHEMA-VERSION-UNSUPPORTED", "error", false},
+		// version 2 became a supported schema in M12; 3 is the unsupported example
+		{"SCHEMA-VERSION-UNSUPPORTED", func(m map[string]any) { m["version"] = 3 }, "SCHEMA-VERSION-UNSUPPORTED", "error", false},
 		{"SCHEMA-UNKNOWN-KEY", func(m map[string]any) { m["bogus"] = 1 }, "SCHEMA-UNKNOWN-KEY", "error", false},
 		{"SCHEMA-SECTIONS-REQUIRED", func(m map[string]any) { delete(m, "mfa") }, "SCHEMA-SECTIONS-REQUIRED", "error", false},
 
@@ -279,3 +280,175 @@ func manyStrings(n int) []any {
 }
 
 func itoa(i int) string { return fmt.Sprintf("%d", i) }
+
+// --- schema v2 (SCHEMA.md §10): hosts / proxy.sub_filters / token_capture ---
+
+// v2Base returns a fresh, fully-valid schema-v2 profile: the v1 base plus the
+// three v2-only surfaces (hosts, proxy.sub_filters, session.token_capture).
+func v2Base() map[string]any {
+	m := baseSpec()
+	m["version"] = 2
+	m["hosts"] = []any{"alt.example.com", "alt2.example.com"}
+	m["proxy"] = map[string]any{
+		"token_query_key": "_pft",
+		"sub_filters": []any{
+			map[string]any{
+				"match":         `acme-corp\.example\.com`,
+				"replace":       "acme-tenant.example.com",
+				"content_types": []any{"text/html", "application/json"},
+			},
+		},
+	}
+	sessOf(m)["token_capture"] = []any{
+		map[string]any{"name": "csrf_token", "in": "body", "match": `name="csrf_token" value="([^"]+)"`, "group": 1},
+		map[string]any{"name": "request_id", "in": "header", "header": "X-Request-Id", "match": `REQ-([A-Za-z0-9-]+)`, "group": 1},
+	}
+	return m
+}
+
+// TestValidateV2_CleanBaseHasNoErrors proves the v2 base document validates
+// clean: every v2 rule fires only on genuine violations.
+func TestValidateV2_CleanBaseHasNoErrors(t *testing.T) {
+	var res Result
+	Validate(v2Base(), &res)
+	if res.HasErrors() {
+		t.Fatalf("clean v2 base must have no errors, got %v", res.Violations)
+	}
+}
+
+// TestValidateV2_V2KeysFailOnV1Doc pins the version-aware key gate: a v1
+// document carrying a v2-only key fails SCHEMA-UNKNOWN-KEY (fail closed).
+func TestValidateV2_V2KeysFailOnV1Doc(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(m map[string]any)
+	}{
+		{"hosts", func(m map[string]any) { m["version"] = 1 }},
+		{"sub_filters", func(m map[string]any) { m["version"] = 1 }},
+		{"token_capture", func(m map[string]any) { m["version"] = 1 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := v2Base()
+			tc.mutate(m)
+			codes := validateCodes(m)
+			if !hasCode(codes, "SCHEMA-UNKNOWN-KEY") {
+				t.Fatalf("v1 doc with v2-only %s must fail SCHEMA-UNKNOWN-KEY, got %v", tc.name, codes)
+			}
+		})
+	}
+}
+
+// TestValidateV2_Rules covers every v2 rule ID with one violating mutation,
+// mirroring the v1 rule table above.
+func TestValidateV2_Rules(t *testing.T) {
+	cases := []struct {
+		name     string
+		mutate   func(m map[string]any)
+		wantCode string
+	}{
+		{"hosts-count", func(m map[string]any) {
+			hs := make([]any, maxHosts+1)
+			for i := range hs {
+				hs[i] = fmt.Sprintf("alt%d.example.com", i)
+			}
+			m["hosts"] = hs
+		}, "HOSTS-COUNT"},
+		{"hosts-syntax-scheme", func(m map[string]any) {
+			m["hosts"] = []any{"https://alt.example.com"}
+		}, "HOSTS-SYNTAX"},
+		{"hosts-syntax-wildcard", func(m map[string]any) {
+			m["hosts"] = []any{"*.example.com"}
+		}, "HOSTS-SYNTAX"},
+		{"hosts-duplicate", func(m map[string]any) {
+			m["hosts"] = []any{"alt.example.com", "alt.example.com"}
+		}, "HOSTS-DUPLICATE"},
+		{"hosts-primary-duplicate", func(m map[string]any) {
+			m["hosts"] = []any{"outlook.office.com"}
+		}, "HOSTS-PRIMARY-DUPLICATE"},
+		{"subfilter-not-mapping", func(m map[string]any) {
+			m["proxy"].(map[string]any)["sub_filters"] = []any{"nope"}
+		}, "SUBFILTER-MATCH-REQUIRED"},
+		{"subfilter-match-required", func(m map[string]any) {
+			m["proxy"].(map[string]any)["sub_filters"].([]any)[0].(map[string]any)["match"] = " "
+		}, "SUBFILTER-MATCH-REQUIRED"},
+		{"subfilter-match-syntax", func(m map[string]any) {
+			m["proxy"].(map[string]any)["sub_filters"].([]any)[0].(map[string]any)["match"] = "[a-"
+		}, "SUBFILTER-MATCH-SYNTAX"},
+		{"subfilter-replace-required", func(m map[string]any) {
+			delete(m["proxy"].(map[string]any)["sub_filters"].([]any)[0].(map[string]any), "replace")
+		}, "SUBFILTER-REPLACE-REQUIRED"},
+		{"subfilter-replace-size", func(m map[string]any) {
+			m["proxy"].(map[string]any)["sub_filters"].([]any)[0].(map[string]any)["replace"] = strings.Repeat("r", maxReplaceLen+1)
+		}, "SUBFILTER-REPLACE-SIZE"},
+		{"subfilter-content-type", func(m map[string]any) {
+			m["proxy"].(map[string]any)["sub_filters"].([]any)[0].(map[string]any)["content_types"] = []any{"not-a-type"}
+		}, "SUBFILTER-CONTENT-TYPE"},
+		{"subfilter-count", func(m map[string]any) {
+			sfs := make([]any, maxSubFilters+1)
+			for i := range sfs {
+				sfs[i] = map[string]any{"match": fmt.Sprintf("m%d", i), "replace": "x"}
+			}
+			m["proxy"].(map[string]any)["sub_filters"] = sfs
+		}, "SUBFILTER-COUNT"},
+		{"tokencap-count", func(m map[string]any) {
+			tcs := make([]any, maxTokenCapture+1)
+			for i := range tcs {
+				tcs[i] = map[string]any{"name": fmt.Sprintf("t%d", i), "in": "body", "match": "x"}
+			}
+			sessOf(m)["token_capture"] = tcs
+		}, "TOKENCAP-COUNT"},
+		{"tokencap-name-duplicate", func(m map[string]any) {
+			sessOf(m)["token_capture"] = []any{
+				map[string]any{"name": "same", "in": "body", "match": "x"},
+				map[string]any{"name": "same", "in": "body", "match": "y"},
+			}
+		}, "TOKENCAP-NAME"},
+		{"tokencap-name-syntax", func(m map[string]any) {
+			sessOf(m)["token_capture"] = []any{
+				map[string]any{"name": "9bad", "in": "body", "match": "x"},
+			}
+		}, "TOKENCAP-NAME"},
+		{"tokencap-in", func(m map[string]any) {
+			sessOf(m)["token_capture"].([]any)[0].(map[string]any)["in"] = "query"
+		}, "TOKENCAP-IN"},
+		{"tokencap-header-required", func(m map[string]any) {
+			sfs := sessOf(m)["token_capture"].([]any)
+			sfs[0] = map[string]any{"name": "h", "in": "header", "match": "x"}
+		}, "TOKENCAP-HEADER"},
+		{"tokencap-header-on-body", func(m map[string]any) {
+			sessOf(m)["token_capture"].([]any)[0].(map[string]any)["header"] = "X-Extra"
+		}, "TOKENCAP-HEADER"},
+		{"tokencap-match-required", func(m map[string]any) {
+			sessOf(m)["token_capture"].([]any)[0].(map[string]any)["match"] = ""
+		}, "TOKENCAP-MATCH-REQUIRED"},
+		{"tokencap-match-syntax", func(m map[string]any) {
+			sessOf(m)["token_capture"].([]any)[0].(map[string]any)["match"] = "(?P<"
+		}, "TOKENCAP-MATCH-SYNTAX"},
+		{"tokencap-group-range", func(m map[string]any) {
+			sessOf(m)["token_capture"].([]any)[0].(map[string]any)["group"] = maxRegexGroup + 1
+		}, "TOKENCAP-GROUP"},
+		{"tokencap-group-type", func(m map[string]any) {
+			sessOf(m)["token_capture"].([]any)[0].(map[string]any)["group"] = "one"
+		}, "TOKENCAP-GROUP"},
+		{"tokencap-secrets-no-values", func(m map[string]any) {
+			sessOf(m)["token_capture"].([]any)[0].(map[string]any)["value"] = "leak"
+		}, "SECRETS-NO-VALUES"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := v2Base()
+			tc.mutate(m)
+			var res Result
+			Validate(m, &res)
+			if !hasCode(res.Codes(), tc.wantCode) {
+				t.Fatalf("want code %s, got %v", tc.wantCode, res.Violations)
+			}
+			for _, v := range res.Violations {
+				if v.ID == tc.wantCode && v.Severity != SeverityError {
+					t.Fatalf("code %s: want severity error, got %s", tc.wantCode, v.Severity)
+				}
+			}
+		})
+	}
+}

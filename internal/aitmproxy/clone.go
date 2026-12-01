@@ -68,6 +68,7 @@ func (in *Instance) GenerateClone(ctx context.Context, client *http.Client, base
 
 	rewritten, err := rewriteHTML(raw, rewriteOpts{
 		upstreamHost:       in.compiled.Upstream.Host,
+		extraHosts:         in.compiled.Alternates(),
 		loginPath:          in.compiled.LoginPath,
 		formActionContains: in.compiled.Capture.FormActionContains,
 		tokenKey:           in.compiled.Capture.TokenQueryKey,

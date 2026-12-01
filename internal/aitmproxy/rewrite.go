@@ -17,11 +17,21 @@ const tokenSentinel = "__PFT_TOKEN__"
 
 // rewriteOpts drives the deterministic static HTML transform.
 type rewriteOpts struct {
-	upstreamHost       string // the real login origin host (same as Compiled.Upstream.Host)
-	loginPath          string // the proxy path a login form must POST to (capture path)
-	formActionContains string // narrows which form actions are the login surface
-	tokenKey           string // token query key (proxy.token_query_key)
-	assetPolicy        string // proxy | inline | strip
+	upstreamHost       string   // the real login origin host (same as Compiled.Upstream.Host)
+	extraHosts         []string // declared hosts[] alternates (schema v2) — treated as internal
+	loginPath          string   // the proxy path a login form must POST to (capture path)
+	formActionContains string   // narrows which form actions are the login surface
+	tokenKey           string   // token query key (proxy.token_query_key)
+	assetPolicy        string   // proxy | inline | strip
+}
+
+// hostSet returns the effective hostname set for internal-link decisions: the
+// upstream host first, then the declared alternates. A link targeting any of
+// them resolves against the same single upstream origin (schema v2).
+func (o rewriteOpts) hostSet() []string {
+	out := make([]string, 0, 1+len(o.extraHosts))
+	out = append(out, o.upstreamHost)
+	return append(out, o.extraHosts...)
 }
 
 // rewriteHTML applies the Phase 2 static clone transform to a fetched login page:
@@ -54,7 +64,7 @@ func rewriteHTML(src []byte, o rewriteOpts) ([]byte, error) {
 				})
 			case "a":
 				rewriteAttr(n, "href", func(v string) string {
-					if p, ok := internalPath(v, o.upstreamHost); ok {
+					if p, ok := internalPath(v, o.hostSet()...); ok {
 						return appendQueryParam(p, o.tokenKey, tokenSentinel)
 					}
 					return v
@@ -108,9 +118,11 @@ func matchesLoginAction(action, loginPath, formActionContains string) bool {
 
 // internalPath reports whether raw is an in-proxy navigational link and, if so,
 // returns its root-relative form. Relative links are internal by definition;
-// absolute/protocol-relative links are internal only when they target the
-// upstream host. Fragments and non-navigational schemes are not rewritten.
-func internalPath(raw, host string) (string, bool) {
+// absolute/protocol-relative links are internal only when they target an
+// effective host (the upstream host or a declared alternate — hosts is
+// variadic so existing single-host callers keep working). Fragments and
+// non-navigational schemes are not rewritten.
+func internalPath(raw string, hosts ...string) (string, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", false
@@ -127,14 +139,14 @@ func internalPath(raw, host string) (string, bool) {
 	}
 	switch {
 	case u.Scheme == "http" || u.Scheme == "https":
-		if strings.EqualFold(u.Hostname(), host) {
+		if anyHost(u.Hostname(), hosts) {
 			return rootRel(u), true
 		}
 		return "", false // external absolute
 	case u.Scheme != "":
 		return "", false // other scheme (ftp, ws, …)
 	case strings.HasPrefix(raw, "//"):
-		if strings.EqualFold(u.Hostname(), host) {
+		if anyHost(u.Hostname(), hosts) {
 			return rootRel(u), true
 		}
 		return "", false // protocol-relative to another host
@@ -143,9 +155,20 @@ func internalPath(raw, host string) (string, bool) {
 	}
 }
 
+// anyHost reports whether host equals any entry of hosts (case-insensitive).
+func anyHost(host string, hosts []string) bool {
+	for _, h := range hosts {
+		if strings.EqualFold(host, h) {
+			return true
+		}
+	}
+	return false
+}
+
 // rewriteAsset transforms an asset URL per asset_policy. proxy/inline route
-// upstream-absolute refs through the proxy (root-relative) and leave external
-// ones alone; strip removes absolute/protocol-relative asset loads entirely.
+// refs to an effective host (upstream or declared alternate) through the proxy
+// (root-relative) and leave external ones alone; strip removes
+// absolute/protocol-relative asset loads entirely.
 func rewriteAsset(raw string, o rewriteOpts) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -163,7 +186,7 @@ func rewriteAsset(raw string, o rewriteOpts) string {
 	}
 	isAbs := u.Scheme == "http" || u.Scheme == "https"
 	isProtoRel := u.Scheme == "" && strings.HasPrefix(raw, "//")
-	upstream := (isAbs || isProtoRel) && strings.EqualFold(u.Hostname(), o.upstreamHost)
+	internal := (isAbs || isProtoRel) && anyHost(u.Hostname(), o.hostSet())
 
 	if o.assetPolicy == "strip" {
 		if isAbs || isProtoRel {
@@ -171,8 +194,9 @@ func rewriteAsset(raw string, o rewriteOpts) string {
 		}
 		return raw
 	}
-	// proxy (default) / inline: stream upstream-absolute assets through the proxy.
-	if upstream {
+	// proxy (default) / inline: stream assets targeting an effective host
+	// through the proxy.
+	if internal {
 		return rootRel(u)
 	}
 	return raw
