@@ -20,11 +20,25 @@ var (
 	ErrNotRunning = errors.New("aitmproxy: no proxy running for campaign")
 	// ErrNoPort is returned when every port in the configured range is taken.
 	ErrNoPort = errors.New("aitmproxy: no free port in the configured range")
+	// ErrFrontDisabled is returned when a start requests public exposure but
+	// no public HTTPS front is configured (M12 Phase F). Fail closed.
+	ErrFrontDisabled = errors.New("aitmproxy: public HTTPS front is not configured")
 )
 
+// StartOptions carries the optional public exposure for one start. The zero
+// value keeps the classic localhost-only behavior.
+type StartOptions struct {
+	// ExposeHost is the public hostname (SNI) the shared HTTPS front routes
+	// to this campaign's listener. Empty means no exposure. Certificate
+	// acquisition happens inside StartWithOptions: a failure rolls the whole
+	// start back (no listener is left running).
+	ExposeHost string
+}
+
 // Default listener host for Phase 1. The proxy runs in-process and is bound to
-// localhost; production exposure is via per-campaign VPS + redirectors (M5
-// later / deploy concern), never by binding this process to the public internet.
+// localhost. Public exposure (M12 Phase F) does NOT change this: the shared
+// SNI-routed HTTPS front terminates TLS and relays into these private
+// listeners; the campaign listeners themselves stay localhost-only (ADR-0004).
 const defaultListenHost = "127.0.0.1"
 
 // RunState is a point-in-time view of a campaign's proxy.
@@ -38,6 +52,10 @@ type RunState struct {
 	CloneSnapshotHash string    `json:"clone_snapshot_hash,omitempty"`
 	CloneGeneratedAt  time.Time `json:"clone_generated_at,omitempty"`
 	UpstreamFetchOK   bool      `json:"upstream_fetch_ok,omitempty"`
+	// Public exposure (M12 Phase F): set when the proxy is served through the
+	// shared HTTPS front; front_addr is the front's bound host:port.
+	ExposedHost string `json:"exposed_host,omitempty"`
+	FrontAddr   string `json:"front_addr,omitempty"`
 }
 
 // Manager owns the in-process AiTM proxies, one listener per campaign, with
@@ -48,15 +66,17 @@ type Manager struct {
 	minPort    int
 	maxPort    int
 	listenHost string
+	exposer    Exposer
 	logger     *slog.Logger
 }
 
 type running struct {
-	inst      *Instance
-	srv       *http.Server
-	ln        net.Listener
-	port      int
-	startedAt time.Time
+	inst       *Instance
+	srv        *http.Server
+	ln         net.Listener
+	port       int
+	startedAt  time.Time
+	exposeHost string // non-empty when publicly exposed via the front
 }
 
 // NewManager builds a proxy manager serving ports in [minPort, maxPort]. An
@@ -77,22 +97,39 @@ func NewManager(minPort, maxPort int, logger *slog.Logger) *Manager {
 	}
 }
 
+// SetExposer wires the public HTTPS front (M12 Phase F). Without an exposer,
+// exposure requests fail closed with ErrFrontDisabled.
+func (m *Manager) SetExposer(e Exposer) {
+	m.mu.Lock()
+	m.exposer = e
+	m.mu.Unlock()
+}
+
 // Start binds a free port and serves inst for campaignID until Stop. It returns
 // ErrAlreadyRunning if a proxy is already live for the campaign, or ErrNoPort
 // when the range is exhausted.
 func (m *Manager) Start(campaignID string, inst *Instance) (RunState, error) {
+	return m.StartWithOptions(context.Background(), campaignID, inst, StartOptions{})
+}
+
+// StartWithOptions is Start plus optional public exposure (StartOptions).
+// With ExposeHost set, the front registers the route AFTER the internal
+// listener is up; a failure there rolls the start back (Stop) so the caller
+// never observes a half-started proxy. It returns ErrFrontDisabled when no
+// front is configured, and wraps ErrExposeCert when the certificate cannot be
+// obtained.
+func (m *Manager) StartWithOptions(ctx context.Context, campaignID string, inst *Instance, opts StartOptions) (RunState, error) {
 	if m == nil {
 		return RunState{}, ErrNotRunning
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if _, ok := m.running[campaignID]; ok {
+		m.mu.Unlock()
 		return RunState{}, ErrAlreadyRunning
 	}
-
 	ln, port, err := m.listen()
 	if err != nil {
+		m.mu.Unlock()
 		return RunState{}, err
 	}
 
@@ -103,6 +140,8 @@ func (m *Manager) Start(campaignID string, inst *Instance) (RunState, error) {
 	}
 	r := &running{inst: inst, srv: srv, ln: ln, port: port, startedAt: time.Now().UTC()}
 	m.running[campaignID] = r
+	state := m.stateLocked(r)
+	m.mu.Unlock()
 
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -112,7 +151,56 @@ func (m *Manager) Start(campaignID string, inst *Instance) (RunState, error) {
 
 	m.logger.Info("aitmproxy started", "campaign", campaignID, "addr", ln.Addr().String(),
 		"upstream", r.inst.compiled.Upstream.Scheme+"://"+r.inst.compiled.Upstream.Host)
-	return m.stateLocked(r), nil
+
+	// Public exposure (M12 Phase F): register the front route after the
+	// internal listener is live, OUTSIDE m.mu (issuance can block for seconds).
+	// A failure rolls the start back — the response is an error and nothing is
+	// left running.
+	if opts.ExposeHost != "" {
+		if err := m.expose(ctx, campaignID, opts.ExposeHost, port); err != nil {
+			return RunState{}, err
+		}
+		m.mu.Lock()
+		st := m.stateLocked(r)
+		m.mu.Unlock()
+		return st, nil
+	}
+	return state, nil
+}
+
+// expose registers the campaign's front route. Called WITHOUT m.mu held. It
+// re-checks liveness around the (possibly slow) Add so a concurrent Stop
+// cannot leave a stale route behind, and rolls the whole start back on any
+// failure.
+func (m *Manager) expose(ctx context.Context, campaignID, host string, port int) error {
+	m.mu.Lock()
+	e := m.exposer
+	_, alive := m.running[campaignID]
+	m.mu.Unlock()
+	if !alive {
+		return ErrNotRunning
+	}
+	if e == nil {
+		_ = m.Stop(ctx, campaignID)
+		return ErrFrontDisabled
+	}
+	if err := e.Add(ctx, campaignID, host, port); err != nil {
+		_ = m.Stop(ctx, campaignID)
+		return err
+	}
+	m.mu.Lock()
+	r, ok := m.running[campaignID]
+	if ok {
+		r.exposeHost = host
+	}
+	m.mu.Unlock()
+	if !ok {
+		// Stopped while the certificate was being obtained — undo the route.
+		e.RemoveCampaign(campaignID)
+		return ErrNotRunning
+	}
+	m.logger.Info("aitmproxy exposed", "campaign", campaignID, "host", host, "front", e.Addr())
+	return nil
 }
 
 // listen scans the configured port range for a bindable port. The caller holds
@@ -153,7 +241,11 @@ func (m *Manager) Stop(ctx context.Context, campaignID string) error {
 	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	err := r.srv.Shutdown(sctx)
-	// Remove the campaign's generated clone assets once the listener is down.
+	// Remove the campaign's public front route (if exposed) and its generated
+	// clone assets once the listener is down.
+	if m.exposer != nil {
+		m.exposer.RemoveCampaign(campaignID)
+	}
 	r.inst.Cleanup()
 	m.logger.Info("aitmproxy stopped", "campaign", campaignID, "port", r.port)
 	return err
@@ -208,5 +300,16 @@ func (m *Manager) stateLocked(r *running) RunState {
 		CloneSnapshotHash: hash,
 		CloneGeneratedAt:  generatedAt,
 		UpstreamFetchOK:   fetchOK,
+		ExposedHost:       r.exposeHost,
+		FrontAddr:         m.exposerAddrLocked(),
 	}
+}
+
+// exposerAddrLocked returns the front's bound address (caller holds m.mu);
+// empty when no front is wired or it never bound.
+func (m *Manager) exposerAddrLocked() string {
+	if m.exposer == nil {
+		return ""
+	}
+	return m.exposer.Addr()
 }
