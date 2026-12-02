@@ -8,8 +8,11 @@ rewrite a superseded one — mark it `Superseded by ADR-NNNN` instead.
 
 ## ADR-0001 — Application profiles are file-defined, DB-backed, explicit-capture (M10b)
 
-**Status:** Accepted — 2026-11-24. Design-only (M10b Phase 2); implementation
-(Phase 3) and the consuming proxy (M5) are NOT STARTED.
+**Status:** Accepted — 2026-11-24. Implementation landed since this record was
+written: the Phase 3 profiles runtime (PR #10) and M5 proxy consumption of
+compiled profiles (PR #11). Per-request profile re-resolution remains the open
+question — the proxy compiles a snapshot at proxy start (see CLAUDE.md PROJECT
+STATE, known debt).
 
 ### Context
 
@@ -172,8 +175,9 @@ domain can never reach `expired` at all.
 
 ## ADR-0003 — The full-capture vault reverses the names-only ingest boundary deliberately (M12)
 
-**Status:** Accepted — 2026-12-01. Implemented (ingest-time vaulting; sessions
-list/export and the worker purge job follow in later M12 phases).
+**Status:** Accepted — 2026-12-01. Fully implemented in M12 (PR #17):
+ingest-time vaulting (Phase B), sessions list/export (Phase C) and the worker
+purge job (Phase D) all shipped.
 
 ### Context
 

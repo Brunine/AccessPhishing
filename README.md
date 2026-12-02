@@ -25,8 +25,9 @@ every send, and a full audit trail.
   `audit_log` entry.
 - **Secrets encrypted at rest**: SMTP/API credentials are sealed with per-tenant
   AES-256-GCM (`ARTIFACT_ENC_KEY`); plaintext is returned once at creation and
-  never again.
-  **AiTM engine support**: supervised reverse-proxy engine subprocesses with a capture-only event boundary (see below).
+  never again. Full-capture vault payloads use the same per-tenant key.
+  **AiTM engine support**: supervised reverse-proxy engine subprocesses with a
+  tenant-governed capture boundary (see below).
 
 ## Architecture (sketch)
 
@@ -85,22 +86,30 @@ The OSINT microservice is optional and run separately — see
 [`services/osint-py/README.md`](services/osint-py/README.md) and
 [`docs/OSINT.md`](docs/OSINT.md).
 
+For production deployment see [`deploy/README.md`](deploy/README.md)
+(`docker-compose.prod.yml`: Caddy edge with auto-HTTPS, one-shot migration
+runner, web console, OSINT service).
+
 ## Features by module
 
 | Module | Status | Summary |
 | --- | --- | --- |
 | M1 Orchestrator core | ✅ | chi HTTP API, Postgres schema, RBAC, API-key auth, append-only events state machine, audit log |
 | M2 Target management | ✅ | contacts, groups, suppression-aware bulk import, tenant isolation |
-| M3 Delivery engine | ✅ | templates + approval gate, Asynq worker, SMTP / Microsoft Graph / Gmail channels, NDR bounce ingest (IMAP poller) |
+| M3 Delivery engine | ✅ | templates + approval gate, Asynq worker, SMTP / Microsoft Graph channels, NDR bounce ingest (the Gmail channel and the IMAP poller are config-gated stubs) |
 | M4 Launch & tracking | ✅ | recipient snapshot with unguessable path tokens, public `/t` click + `/px` open tracking, victim state machine |
+| M5 AiTM integration | ✅ | supervised engine subprocesses, reverse-proxy phishlet engine with clone rendering, capture vault, public HTTPS front |
 | M6 LLM service | ✅ | Ollama client, generate→draft→approve→promote pipeline, strict prompt-template library |
 | M7 OSINT | ◐ | Python FastAPI service (subdomains, lookalike generation, RDAP, VirusTotal) wired into the Go orchestrator (`/osint/*`); amass TODO |
-| M8 Dashboard & reporting | ✅ | KPI aggregation, dashboard charts, CSV + executive PDF export, platform-admin cross-tenant console |
+| M8 Dashboard & reporting | ✅ | KPI aggregation, dashboard charts, CSV + executive PDF export, platform-admin cross-tenant console; clients + engagements, domain inventory with TXT verification and DNS/TLS diagnostics, candidate collection |
+| M9 Secondary channels | ◐ | M9a SMS (Twilio) and M9b QR/quishing shipped; M9c (Teams/Slack/WhatsApp) and M9d (MFA-fatigue) deferred |
+| M10 Own reverse proxy v2 | ✅ | engine adapter + health; application profiles (validator, CRUD, checksum stamping) |
+| M12 Evilginx-parity core | ✅ | full-capture vault (AES-256-GCM, audited Netscape export, retention purge), phishlet SCHEMA v2 (sub_filters, token_capture, multi-host), public HTTPS front + ACME DNS-01 |
 | Ops | ✅ | operator-managed API keys and users (with last-admin / last-operator-key self-lockout guards) |
 
-Modules M5 (AiTM proxy integration), M9 (additional delivery channels) 
-and M10 (engine proxy extensions: rewrite rules, per-target configs, 
-TLS automation) are on the roadmap; see CLAUDE.md.
+M13 (PaaS production layer: provisioning automation, DNS automation, quotas,
+backup/upgrade) and M14 (productization) are the active milestones; see
+[`CLAUDE.md`](CLAUDE.md) for the current project state.
 
 ## Configuration
 
@@ -140,6 +149,13 @@ only hard requirement to boot; optional integrations degrade gracefully
 | `IMAP_MAILBOX` | `INBOX` | no | bounce mailbox folder |
 | `IMAP_USE_TLS` | `true` | no | IMAPS vs plaintext |
 
+M12/M13a additions — the AiTM public HTTPS front (`AITMPROXY_FRONT_ENABLED`,
+`AITMPROXY_FRONT_ADDR`, `AITMPROXY_CERT_DIR`), ACME DNS-01 (`ACME_DIRECTORY_URL`,
+`ACME_DNS_PROVIDER`, `CLOUDFLARE_API_TOKEN`, `ACME_CONTACT`), the vault purge
+job (`VAULT_PURGE_INTERVAL`, `VAULT_PURGE_DISABLED`) and the production compose
+variables — are documented in [`.env.example`](.env.example) and
+[`deploy/.env.prod.example`](deploy/.env.prod.example).
+
 The Python OSINT service has its own environment, documented in
 [`docs/OSINT.md`](docs/OSINT.md).
 
@@ -155,26 +171,31 @@ adversary-in-the-middle (AiTM) simulations:
 - **Per-run isolation**: each engine run receives a unique bearer token,
   stored only as a SHA-256 hash; the plaintext lives solely in the engine
   process environment.
-- **Capture-only boundary**: the platform records *that* an event occurred —
-  credential submission (form field names) and session issuance (cookie
-  names) — never the submitted values or tokens themselves. This is a
-  deliberate security property: the platform can demonstrate
-  credential-harvesting and MFA-bypass impact without storing material an
-  attacker would want.
+- **Tenant-governed capture**: the default tenant policy is *capture-only* —
+  the platform records *that* an event occurred (credential form field names,
+  session cookie names) and never the submitted values or tokens themselves.
+  A tenant policy of *full_capture* deliberately reverses this (ADR-0003):
+  submitted credentials and session cookies are stored AES-256-GCM-encrypted
+  under the tenant key, listed metadata-only, exported only through an audited
+  Netscape-cookie-jar endpoint, and hard-purged on per-kind retention
+  schedules. Vault failures fail closed; nothing is released unaudited.
 
 A campaign can bind to an engine; when the campaign launches, the engine
 serves the engagement's landing flow and reports events back into the same
-funnel (…→ clicked → creds → session_hijacked) as email campaigns.
+funnel (…→ clicked → creds → session_hijacked) as email campaigns. Proxies can
+optionally be exposed publicly over HTTPS on a shared SNI front, with the
+hostname gated to tenant-owned, verified inventory domains and certificates
+issued via ACME DNS-01 (ADR-0004).
 
 ## Delivery channels
 
 | Channel | Status | Funnel coverage |
 | --- | --- | --- |
-| Email (SMTP, Microsoft Graph, Gmail) | ✅ | sent → delivered → opened → clicked → creds → session |
-| SMS (smishing) | planned (M9) | sent → clicked → creds → session |
-| QR codes (quishing) | planned (M9) | token issued → clicked → creds → session |
-| Teams / Slack / WhatsApp | planned (M9) | sent → clicked → creds → session |
-| MFA-fatigue simulation | planned (M9, own-org tenants only) | prompt → approved/denied |
+| Email (SMTP, Microsoft Graph; Gmail is a config-gated stub) | ✅ | sent → delivered → opened → clicked → creds → session |
+| SMS (smishing) | ✅ (M9a) | sent → clicked → creds → session |
+| QR codes (quishing) | ✅ (M9b) | token issued → clicked → creds → session |
+| Teams / Slack / WhatsApp | planned (M9c — deferred) | sent → clicked → creds → session |
+| MFA-fatigue simulation | planned (M9d — deferred, own-org tenants only) | prompt → approved/denied |
 | Voice (vishing) | out of scope | — |
 
 See the roadmap in [`CLAUDE.md`](CLAUDE.md) for the delivery-channel and
@@ -212,12 +233,14 @@ cmd/
   engineproxy/    engine subprocess entrypoint
   devtools/seed/  mint tenant + user + API key
 internal/         API handlers, auth/RBAC, repositories, delivery, llm,
-                  osintclient, report, pdfexport, engine, bounce, crypto, …
-migrations/       golang-migrate SQL (0001…0013)
+                  osintclient, report, pdfexport, engine, bounce, crypto,
+                  aitmproxy, capturevault, acme, …
+migrations/       golang-migrate SQL (0001…0023)
 services/osint-py/ FastAPI OSINT microservice (Python)
 web/              React + TypeScript + Vite + Tailwind operator console
 docs/             API_SPEC/openapi.yaml, ARCHITECTURE.md, THREAT_MODEL.md, …
-deploy/           docker-compose.yml (dev stack + optional profiles)
+deploy/           docker-compose.yml (dev) · docker-compose.prod.yml + Caddy
+                  edge + one-shot migrate runner (prod — see deploy/README.md)
 test/integration/ end-to-end tests against a throwaway DB
 ```
 
