@@ -1,0 +1,36 @@
+# PhishForge edge (deploy/caddy/Caddyfile, mounted read-only by the caddy
+# service). Terminates the panel: API + tracking -> Go API, everything else
+# -> the static web build.
+#
+# Site address: {$PF_PANEL_HOST:localhost}. "localhost" (the default) serves
+# plain HTTPS with Caddy's local/internal CA on 443 plus an HTTP->HTTPS
+# redirect on 80. Set PF_PANEL_HOST to a DNS-resolvable public domain and
+# Caddy obtains a real Let's Encrypt certificate automatically (HTTP-01 on
+# port 80).
+{
+	admin off
+}
+
+{$PF_PANEL_HOST:localhost} {
+	encode gzip zstd
+
+	# Orchestrator API (panel + programmatic clients). Path prefix preserved —
+	# the API serves /api/v1/* itself.
+	@api path /api/v1/*
+	handle @api {
+		reverse_proxy api:8080
+	}
+
+	# Victim-facing tracking endpoints live OUTSIDE /api/v1 in the API router
+	# (click tracking /t/{token}, open tracking /px/{token}).
+	@tracking path /t/* /px/*
+	handle @tracking {
+		reverse_proxy api:8080
+	}
+
+	# Everything else: the static web build (SPA fallback lives in the web
+	# image's own Caddyfile).
+	handle {
+		reverse_proxy web:8080
+	}
+}
