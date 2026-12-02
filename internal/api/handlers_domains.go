@@ -19,6 +19,7 @@ import (
 	"phishforge/internal/domain"
 	"phishforge/internal/engagement"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 )
 
 // validTLSStatus mirrors the migration CHECK on domains.tls_status.
@@ -150,6 +151,9 @@ func (s *Server) importDomain(w http.ResponseWriter, r *http.Request, b domainCr
 		case gerr == nil:
 			d = existing // domain already imported; link the candidate to it.
 		case errors.Is(gerr, domain.ErrNotFound):
+			if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Domains) {
+				return
+			}
 			d, err = s.domains.Create(r.Context(), tx, p.TenantID, p.UserID, status, in)
 			if err != nil {
 				if isUniqueViolation(err) {
@@ -165,6 +169,9 @@ func (s *Server) importDomain(w http.ResponseWriter, r *http.Request, b domainCr
 			return
 		}
 	} else {
+		if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Domains) {
+			return
+		}
 		d, err = s.domains.Create(r.Context(), tx, p.TenantID, p.UserID, status, in)
 		if err != nil {
 			if isUniqueViolation(err) {

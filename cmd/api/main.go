@@ -172,6 +172,7 @@ func main() {
 		DNSService:            dnsSvc,
 		DNSCreds:              dnsCreds,
 		TLSExpiringThreshold:  cfg.DomainTLSExpiringThreshold,
+		QuotasEnforce:         cfg.QuotasEnforce,
 	})
 	srv := &http.Server{
 		Addr:              cfg.APIAddr,

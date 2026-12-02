@@ -8,6 +8,7 @@ import (
 	"phishforge/internal/audit"
 	"phishforge/internal/auth"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 	"phishforge/internal/user"
 )
 
@@ -50,6 +51,10 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Users) {
+		return
+	}
 
 	u, err := s.users.Create(r.Context(), tx, p.TenantID, email, b.Role)
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"phishforge/internal/events"
 	"phishforge/internal/httpx"
 	"phishforge/internal/profiles"
+	"phishforge/internal/quotas"
 	"phishforge/internal/recipient"
 )
 
@@ -165,6 +166,15 @@ func (s *Server) launchCampaign(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("%d selected recipient(s) have no phone number (required for an SMS campaign)", missing))
 			return
 		}
+	}
+
+	// Recipients are materialized as a launch-time snapshot (a bulk insert), so
+	// the guard here is a freeze check: it refuses the launch when the tenant is
+	// already at/over its recipients cap. It is not batch-size aware — a first
+	// launch under the cap can still insert a batch that exceeds it (noted in
+	// the M13d report).
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Recipients) {
+		return
 	}
 
 	created, err := s.recipients.Snapshot(r.Context(), tx, p.TenantID, id, targets)

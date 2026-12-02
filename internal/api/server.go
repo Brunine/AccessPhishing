@@ -41,6 +41,7 @@ import (
 	"phishforge/internal/profiles"
 	"phishforge/internal/prompttpl"
 	"phishforge/internal/qr"
+	"phishforge/internal/quotas"
 	"phishforge/internal/recipient"
 	"phishforge/internal/report"
 	"phishforge/internal/sendingprofile"
@@ -123,6 +124,10 @@ type Deps struct {
 	// TLSExpiringThreshold is how close to a cert's NotAfter the derived
 	// tls_status flips from "valid" to "expiring". Zero defaults to 30 days.
 	TLSExpiringThreshold time.Duration
+	// QuotasEnforce turns per-tenant resource quotas from report-only into hard
+	// enforcement at create time (M13d, PF_QUOTAS_ENFORCE). Default false: GET
+	// always exposes usage, nothing is rejected.
+	QuotasEnforce bool
 }
 
 // Server holds dependencies shared by HTTP handlers.
@@ -172,6 +177,7 @@ type Server struct {
 	frontIP      string
 	cloneDir     string
 	cloneHTTP    *http.Client
+	quotas       quotas.Guard
 }
 
 // NewServer constructs an API server from its dependencies.
@@ -273,6 +279,7 @@ func NewServer(d Deps) *Server {
 		dnsSvc:       d.DNSService,
 		dnsCreds:     d.DNSCreds,
 		frontIP:      d.AITMFrontIP,
+		quotas:       quotas.Guard{Enforce: d.QuotasEnforce},
 	}
 	// Shared public HTTPS front (M12 Phase F). Without a certificate source the
 	// manager stays exposer-less and exposure requests fail closed
@@ -323,6 +330,12 @@ func (s *Server) Router() http.Handler {
 				// audited in-transaction (tenant.policy.update).
 				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/policy", s.getTenantPolicy)
 				r.With(auth.RequireRole(auth.RoleAdmin)).Patch("/{id}/policy", s.patchTenantPolicy)
+				// M13d: per-tenant resource quotas. Read is operator (own tenant
+				// unless platform admin); PUT is admin, any tenant, audited
+				// in-transaction (tenant.quota.update). GET always exposes usage;
+				// enforcement at create time is gated by PF_QUOTAS_ENFORCE.
+				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/quotas", s.getTenantQuotas)
+				r.With(auth.RequireRole(auth.RoleAdmin)).Put("/{id}/quotas/{resource}", s.putTenantQuota)
 				// M13c: tenant-brought DNS provider credentials. Read is operator
 				// (own tenant unless platform admin); write/delete are admin and
 				// audited in-transaction. Ciphertext never leaves the API.

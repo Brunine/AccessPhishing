@@ -1,8 +1,19 @@
 openapi: 3.1.0
 info:
   title: PhishForge Orchestrator API
-  version: 0.23.0
+  version: 0.24.0
   description: >
+    0.24.0 adds M13d per-tenant resource quotas. GET /tenants/{id}/quotas
+    returns live usage and configured caps for the fixed 13-resource v1 set
+    (campaigns, contacts, recipients, templates, sending_profiles, domains,
+    engines, api_keys, users, engagements, clients, app_profiles,
+    dns_credentials) plus whether enforcement is on; a null limit is uncapped
+    (quotas are never auto-provisioned). PUT /tenants/{id}/quotas/{resource}
+    (admin) sets a non-negative cap or clears it with a null limit, audited
+    in-transaction as tenant.quota.update (from→to). Enforcement is HYBRID and
+    gated by PF_QUOTAS_ENFORCE (default off, report-only): when on, guarded
+    create paths return 403 problem+json "quota exceeded for <resource>: used
+    <n> of <limit>" at the cap; GET always exposes usage either way.
     0.23.0 adds M13c DNS automation (ADR-0006). Tenants store per-provider DNS
     credentials (AES-256-GCM encrypted at rest; GET/PUT/DELETE
     /tenants/{id}/dns-credentials — plaintext tokens are never returned,
@@ -298,6 +309,90 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /tenants/{id}/quotas:
+    get:
+      operationId: getTenantQuotas
+      summary: Tenant resource quotas and live usage (operator, own tenant; admin any)
+      description: >
+        M13d. The per-resource usage and configured caps for the tenant, plus
+        whether enforcement is on (the PF_QUOTAS_ENFORCE gate). Items are the
+        fixed 13-resource v1 set in a stable enum order; a null limit means the
+        resource is uncapped (quotas are never auto-provisioned). GET always
+        exposes usage regardless of the enforcement gate. Non-admin callers may
+        only read their own tenant's quotas; another tenant's id is 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enforcing, items]
+                properties:
+                  enforcing:
+                    type: boolean
+                    description: Whether create-time rejection is active (PF_QUOTAS_ENFORCE).
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/TenantQuotaStatus" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /tenants/{id}/quotas/{resource}:
+    put:
+      operationId: putTenantQuota
+      summary: Set or clear one resource's quota (admin, any tenant)
+      description: >
+        M13d. Sets a resource's cap to a non-negative integer, or clears it
+        (null limit → the resource becomes uncapped). Audited in-transaction as
+        tenant.quota.update with the resource and the from→to limit. An unknown
+        resource or a negative limit is 400; a missing limit field is 400 (send
+        an integer or an explicit null). resource must be one of the fixed 13-
+        resource v1 set.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: resource
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [campaigns, contacts, recipients, templates, sending_profiles, domains, engines, api_keys, users, engagements, clients, app_profiles, dns_credentials]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TenantQuotaPut" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resource, limit]
+                properties:
+                  resource:
+                    type: string
+                  limit:
+                    type: integer
+                    nullable: true
+                    description: The resulting cap, or null when cleared (uncapped).
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: >
+            Quota exceeded — only possible on a guarded create path when
+            PF_QUOTAS_ENFORCE is on, not on this route. The problem+json detail
+            is "quota exceeded for <resource>: used <n> of <limit>". Documented
+            here as the shape returned by the guarded create endpoints.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
 
   /tenants/{id}/dns-credentials:
@@ -2985,6 +3080,29 @@ components:
         event_retention_days:      { type: integer, minimum: 0, maximum: 3650 }
         artifact_retention_days:   { type: integer, minimum: 0, maximum: 3650 }
         auto_purge:                { type: boolean }
+    TenantQuotaStatus:
+      type: object
+      description: >
+        M13d — one resource's quota status for a tenant. limit is null when the
+        resource is uncapped (no quota row).
+      properties:
+        resource:
+          type: string
+          enum: [campaigns, contacts, recipients, templates, sending_profiles, domains, engines, api_keys, users, engagements, clients, app_profiles, dns_credentials]
+        used:  { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 0, nullable: true }
+      required: [resource, used, limit]
+    TenantQuotaPut:
+      type: object
+      description: >
+        M13d — PUT /tenants/{id}/quotas/{resource} body. limit is required: a
+        non-negative integer sets the cap, an explicit null clears it (uncapped).
+      properties:
+        limit:
+          type: integer
+          minimum: 0
+          nullable: true
+      required: [limit]
     DnsCredential:
       type: object
       description: >

@@ -70,6 +70,11 @@ type Config struct {
 	VaultPurgeInterval time.Duration
 	VaultPurgeDisabled bool
 
+	// M13d per-tenant resource quotas. Hybrid enforcement: usage is always
+	// exposed through the API; QuotasEnforce (PF_QUOTAS_ENFORCE, default false)
+	// gates whether create paths reject at the cap. Report-only at ship.
+	QuotasEnforce bool
+
 	// M12 Phase F: the shared public HTTPS front for the AiTM proxies — ONE
 	// SNI-routed TLS listener (AITMPROXY_FRONT_ADDR) relaying into the private
 	// per-campaign listeners (ADR-0004). Certificates come from Static (per-host
@@ -175,6 +180,8 @@ func Load() (Config, error) {
 
 		VaultPurgeInterval: getenvDuration("VAULT_PURGE_INTERVAL", time.Hour),
 		VaultPurgeDisabled: getenv("VAULT_PURGE_DISABLED", "false") == "true",
+
+		QuotasEnforce: getenv("PF_QUOTAS_ENFORCE", "false") == "true",
 
 		QRSize:    getenvInt("QR_SIZE", 256),
 		QRECLevel: getenv("QR_EC_LEVEL", "M"),

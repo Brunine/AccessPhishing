@@ -14,6 +14,7 @@ import (
 	"phishforge/internal/dns"
 	"phishforge/internal/domain"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 )
 
 // M13c DNS automation handlers: per-tenant provider credentials (d3) and the
@@ -124,6 +125,24 @@ func (s *Server) upsertDNSCredential(w http.ResponseWriter, r *http.Request) {
 	// provisiong against a typo'd id must not half-create state).
 	if _, err := s.tenants.GetByID(r.Context(), tx, id); err != nil {
 		httpx.Problem(w, r, http.StatusNotFound, "not found", "tenant not found")
+		return
+	}
+	// Quota guard applies only to a genuinely NEW (tenant, provider) credential:
+	// this route is an upsert keyed on (tenant_id, provider), so re-saving an
+	// existing provider's token is an update that must not be blocked at the cap.
+	existing, err := s.dnsCreds.List(r.Context(), tx, id)
+	if err != nil {
+		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "load dns credentials")
+		return
+	}
+	isNew := true
+	for _, ec := range existing {
+		if ec.Provider == in.Provider {
+			isNew = false
+			break
+		}
+	}
+	if isNew && !s.enforceQuota(w, r, tx, id, quotas.DNSCredentials) {
 		return
 	}
 	c, err := s.dnsCreds.Upsert(r.Context(), tx, id, p.UserID, in.Provider, ciphertext, in.Label)

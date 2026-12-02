@@ -9,6 +9,7 @@ import (
 	"phishforge/internal/auth"
 	"phishforge/internal/httpx"
 	"phishforge/internal/profiles"
+	"phishforge/internal/quotas"
 )
 
 // --- M10b application profiles (operator, tenant-scoped, audited) ----------
@@ -65,6 +66,10 @@ func (s *Server) storeNewProfile(w http.ResponseWriter, r *http.Request, raw []b
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.AppProfiles) {
+		return
+	}
 
 	prof, err := s.appProfiles.Create(r.Context(), tx, p.TenantID, p.UserID, name, canonical, checksum)
 	if err != nil {

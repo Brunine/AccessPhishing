@@ -11,6 +11,7 @@ import (
 	"phishforge/internal/contact"
 	"phishforge/internal/group"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 	"phishforge/internal/suppression"
 )
 
@@ -78,6 +79,10 @@ func (s *Server) createContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Contacts) {
+		return
+	}
 
 	c, err := s.contacts.Create(r.Context(), tx, p.TenantID, b.toInput())
 	if err != nil {
@@ -277,6 +282,10 @@ func (s *Server) importContacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Contacts) {
+		return
+	}
 
 	res, err := s.contacts.BulkImport(r.Context(), tx, p.TenantID, items)
 	if err != nil {
