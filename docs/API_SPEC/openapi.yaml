@@ -1,8 +1,33 @@
 openapi: 3.1.0
 info:
   title: PhishForge Orchestrator API
-  version: 0.20.0
+  version: 0.21.0
   description: >
+    0.21.0 adds M12: the full-capture vault. GET/PATCH /tenants/{id}/policy
+    surface the per-tenant capture/retention policy — capture is
+    capture_only|full_capture (migration 0023 renames the stored enum label
+    'full' to 'full_capture'; the default remains capture_only, so the
+    names-only ingest boundary stands until a tenant opts in). With
+    capture=full_capture every creds/session_hijacked capture is additionally
+    stored AES-256-GCM-encrypted in the capture vault, linked to its event
+    (metadata gains vaulted=true); the names-only event itself is unchanged.
+    GET /campaigns/{id}/sessions lists captured sessions (metadata only), and
+    GET /campaigns/{id}/sessions/export?format=netscape renders the stored
+    session cookies as a Netscape cookie jar (operator, audited
+    campaign.sessions.export). The batch ingest response gains the per-item
+    status vault_error (the event was recorded but the encrypted vault write
+    failed). The worker purge job hard-deletes vault rows older than the
+    tenant's credential_retention_days / session_retention_days when auto_purge
+    is on. POST /campaigns/{id}/proxy/start accepts an optional body
+    {"expose_host": "..."} (M12 Phase F): the running proxy is additionally
+    served through the shared public HTTPS front — ONE SNI-routed TLS listener
+    (AITMPROXY_FRONT_ENABLED) relaying into the private per-campaign listeners —
+    with per-host certificates from ACME DNS-01 (Cloudflare DNS provider) or
+    static PEM files. The host must normalize and be (or be a subdomain of) a
+    tenant-owned verified inventory domain (400 otherwise, or when the front is
+    disabled); a certificate or front-bind failure fails the whole start (502/
+    503) leaving nothing running. The response/status schema gains
+    exposed_host/front_addr. Audited campaign.proxy.start with the exposure.
     0.20.0 closes the M8d procurement loop: POST /domains accepts an optional
     candidate_id linking an imported domain back to its domain candidate (which
     is promoted to 'imported', audited with from/to), and
@@ -191,6 +216,51 @@ paths:
         "200": { description: PDF, content: { application/pdf: { schema: { type: string, format: binary } } } }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+
+  /tenants/{id}/policy:
+    get:
+      operationId: getTenantPolicy
+      summary: Tenant capture/retention policy (operator, own tenant; admin any)
+      description: >
+        M12 (ADR-0003). The tenant's capture mode and retention policy.
+        capture is capture_only (the platform default: captured values are
+        stripped at ingest, only names survive) or full_capture (captures are
+        additionally stored AES-256-GCM encrypted in the capture vault).
+        Non-admin callers may only read their own tenant's policy; another
+        tenant's id is 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/TenantPolicy" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+    patch:
+      operationId: patchTenantPolicy
+      summary: Update the tenant capture/retention policy (admin)
+      description: >
+        M12 (ADR-0003). Partial update; audited in-transaction as
+        tenant.policy.update with the changed fields and the capture from→to.
+        Switching capture to capture_only coerces store_passwords to false (the
+        DB CHECK chk_capture_only_no_passwords is the backstop); an explicit
+        store_passwords=true alongside capture_only is rejected 400. Retention
+        fields accept 0..3650 days. capture=full_capture requires
+        ARTIFACT_ENC_KEY at ingest time: if the encryption key is not
+        configured, captures are still recorded names-only and reported with
+        the per-item batch status vault_error.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TenantPolicyUpdate" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/TenantPolicy" } } } }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
 
   /campaigns:
     post:
@@ -472,10 +542,23 @@ paths:
         reserved MFA mode or clone_strategy=llm_assisted -> 501, no bound profile
         -> 409. If the upstream login page cannot be fetched/cloned at start ->
         502 (no listener is left running). Audited campaign.proxy.start.
+
+        M12 Phase F: with an expose_host body the proxy is also served through
+        the shared public HTTPS front (SNI-routed TLS relay; the campaign's own
+        listener stays localhost-only). The host must be (or be a subdomain of)
+        a tenant-owned verified inventory domain (400 otherwise), the front must
+        be enabled (400), and a certificate issuance failure (502) or front bind
+        failure (503) rolls the whole start back — nothing is left running.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProxyStartRequest" }
       responses:
         "200": { description: Proxy running, content: { application/json: { schema: { $ref: "#/components/schemas/ProxyStatus" } } } }
+        "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
@@ -509,6 +592,47 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ProxyStatus" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /campaigns/{id}/sessions:
+    get:
+      operationId: listCampaignSessions
+      summary: Captured AiTM sessions for the campaign (operator)
+      description: >
+        M12 (ADR-0003). Metadata for the campaign's full-capture session rows
+        (cookie NAMES, upstream host, capture time) — never cookie values.
+        Populated only when the tenant policy is capture=full_capture; an empty
+        list is normal for capture_only tenants. Cross-tenant campaign id is
+        404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/SessionList" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /campaigns/{id}/sessions/export:
+    get:
+      operationId: exportCampaignSessions
+      summary: Export captured session cookies as a Netscape cookie jar (operator, audited)
+      description: >
+        M12 (ADR-0003). Decrypts the campaign's full-capture session rows and
+        renders their cookies as a Netscape cookie jar (text/plain; one
+        tab-separated record per cookie: domain, includeSubdomains, path,
+        secure, expiry, name, value). Session cookies without an expiry export
+        0. Read-but-audited (campaign.sessions.export). format=netscape is the
+        only supported format today. Populated only when the tenant policy is
+        capture=full_capture (a capture_only tenant exports an empty jar, 200).
+        Cross-tenant campaign id is 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: format, in: query, required: false, schema: { type: string, enum: [netscape], default: netscape } }
+      responses:
+        "200": { description: Netscape cookie jar, content: { text/plain: { schema: { type: string } } } }
+        "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
@@ -2080,7 +2204,7 @@ paths:
                     occurred_at: { type: string, format: date-time }
                     payload: { type: object }
       responses:
-        "200": { description: "Accepted; per-event results", content: { application/json: { schema: { type: object, properties: { accepted: { type: integer }, results: { type: array, items: { type: object } } } } } } }
+        "200": { description: "Accepted; per-event results. Item status is accepted | unknown_token | invalid | conflict | error | vault_error (M12: the names-only event was recorded but the encrypted capture-vault write failed — only possible when the tenant policy is full_capture).", content: { application/json: { schema: { type: object, properties: { accepted: { type: integer }, results: { type: array, items: { type: object, properties: { index: { type: integer }, status: { type: string, enum: [accepted, unknown_token, invalid, conflict, error, vault_error] }, detail: { type: string } } } } } } } } }
         "202": { description: accepted }
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
@@ -2616,6 +2740,18 @@ components:
         is_default:    { type: boolean }
         created_at:    { type: string, format: date-time }
         updated_at:    { type: string, format: date-time }
+    ProxyStartRequest:
+      type: object
+      description: >
+        M12 Phase F optional body for proxy start. Empty/absent body keeps the
+        classic localhost-only start. expose_host serves the proxy through the
+        shared public HTTPS front; it must be (or be a subdomain of) a
+        tenant-owned verified inventory domain.
+      properties:
+        expose_host:
+          type: string
+          maxLength: 253
+          description: Public hostname (SNI) the shared HTTPS front routes to this campaign.
     ProxyStatus:
       type: object
       description: >
@@ -2630,7 +2766,67 @@ components:
         clone_snapshot_hash: { type: string, description: "sha256 hex of the login-page clone generated at start (M5 Phase 2); also stamped onto capture events" }
         clone_generated_at:  { type: string, format: date-time, description: when the clone was generated }
         upstream_fetch_ok:   { type: boolean, description: whether the upstream login page was fetched successfully at start }
+        exposed_host: { type: string, description: "M12: public hostname (SNI) the shared HTTPS front routes to this campaign; present only when exposed" }
+        front_addr:   { type: string, description: "M12: bound host:port of the shared public HTTPS front; present only when exposed" }
       required: [running]
+    TenantPolicy:
+      type: object
+      description: >
+        M12 (ADR-0003). The tenant's capture and data-retention policy
+        (tenant_policies, migration 0002; the capture label was renamed by
+        migration 0023). capture_only strips captured values at ingest (names
+        only); full_capture additionally stores every capture AES-256-GCM
+        encrypted in the capture vault. The retention fields drive the worker
+        purge job (credential_retention_days for creds rows,
+        session_retention_days for session rows); auto_purge=false skips
+        purging entirely.
+      properties:
+        tenant_id:                 { type: string, format: uuid }
+        capture:                   { type: string, enum: [capture_only, full_capture] }
+        store_passwords:           { type: boolean, description: legacy 0002 flag; must stay false while capture=capture_only }
+        credential_retention_days: { type: integer, minimum: 0, maximum: 3650 }
+        session_retention_days:    { type: integer, minimum: 0, maximum: 3650 }
+        event_retention_days:      { type: integer, minimum: 0, maximum: 3650 }
+        artifact_retention_days:   { type: integer, minimum: 0, maximum: 3650 }
+        auto_purge:                { type: boolean }
+        created_at:                { type: string, format: date-time }
+        updated_at:                { type: string, format: date-time }
+      required: [tenant_id, capture, store_passwords, credential_retention_days, session_retention_days, event_retention_days, artifact_retention_days, auto_purge, created_at, updated_at]
+    TenantPolicyUpdate:
+      type: object
+      description: M12 — partial PATCH body for /tenants/{id}/policy; omitted fields are unchanged.
+      properties:
+        capture:                   { type: string, enum: [capture_only, full_capture] }
+        store_passwords:           { type: boolean }
+        credential_retention_days: { type: integer, minimum: 0, maximum: 3650 }
+        session_retention_days:    { type: integer, minimum: 0, maximum: 3650 }
+        event_retention_days:      { type: integer, minimum: 0, maximum: 3650 }
+        artifact_retention_days:   { type: integer, minimum: 0, maximum: 3650 }
+        auto_purge:                { type: boolean }
+    SessionList:
+      type: object
+      description: M12 — metadata for a campaign's captured AiTM sessions (values are never included).
+      properties:
+        campaign_id: { type: string, format: uuid }
+        sessions:
+          type: array
+          items: { $ref: "#/components/schemas/SessionSummary" }
+    SessionSummary:
+      type: object
+      description: >
+        One captured session (a session_hijacked capture stored under the
+        tenant's full_capture policy). cookie_names are names only; values are
+        only ever released through /sessions/export.
+      properties:
+        id:           { type: string, format: uuid }
+        recipient_id: { type: string, format: uuid }
+        contact_id:   { type: string, format: uuid, description: set when the recipient has a contact; absent otherwise }
+        host:         { type: string, description: upstream login host the session belongs to }
+        cookie_names:
+          type: array
+          items: { type: string }
+          description: names only, in fixed byte (C-collation) order
+        captured_at:  { type: string, format: date-time }
     AppProfile:
       type: object
       description: >

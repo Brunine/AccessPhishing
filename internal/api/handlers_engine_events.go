@@ -9,7 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -17,12 +20,15 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"phishforge/internal/capturevault"
 	"phishforge/internal/contact"
 	"phishforge/internal/enginerepo"
 	"phishforge/internal/events"
 	"phishforge/internal/httpx"
 	"phishforge/internal/recipient"
+	"phishforge/internal/tenant"
 )
 
 // newEngineCallbackToken mints a per-run bearer token and its SHA-256 hex
@@ -162,6 +168,10 @@ func (s *Server) engineEvents(w http.ResponseWriter, r *http.Request) {
 		case "conflict":
 			code = http.StatusConflict
 		case "unknown_token":
+		case "vault_error":
+			// The names-only event was recorded but the encrypted vault write
+			// failed (M12): a server-side problem, not a malformed request.
+			code = http.StatusInternalServerError
 		}
 		httpx.Problem(w, r, code, "invalid request", detail)
 		return
@@ -246,6 +256,18 @@ func (s *Server) ingestCapture(ctx context.Context, evType events.Type, token st
 		meta[k] = v
 	}
 
+	// M12 vault gate (ADR-0003): the tenant's capture policy decides whether
+	// this capture is ALSO stored AES-256-GCM-encrypted in the capture vault.
+	// Resolved per capture, so a policy change takes effect on the next
+	// capture without restarting any proxy or engine. Fail closed: if the
+	// policy cannot be determined, the vaulting requirement is unknown and the
+	// capture is not recorded at all (no names-only fallback).
+	pol, perr := s.tenants.GetPolicy(ctx, s.pool, rec.TenantID)
+	if perr != nil {
+		return "error", "resolve tenant policy"
+	}
+	fullCapture := pol.Capture == tenant.FullCapture
+
 	// Forensic stamp (M10b ruling 3): copy the campaign's launch-time profile
 	// checksum + version onto every creds / session_hijacked event. Frozen at
 	// launch, so a later profile import never changes an in-flight campaign's
@@ -260,6 +282,22 @@ func (s *Server) ingestCapture(ctx context.Context, evType events.Type, token st
 		}
 	}
 
+	// The vault shadow is prepared BEFORE the event insert: the events table
+	// is append-only (migration 0001), so metadata.vaulted=true must be part
+	// of the event's INSERT — it can never be added by a post-hoc UPDATE.
+	// When a shadow exists it commits in the SAME transaction as the event
+	// (AppendWithSidecar), so vaulted=true lands only together with a durable
+	// vault row.
+	var (
+		shadow       *capturevault.Row
+		vaultFailure error
+	)
+	if fullCapture {
+		shadow, vaultFailure = s.prepareVaultShadow(rec, evType, raw)
+		if shadow != nil {
+			meta["vaulted"] = true
+		}
+	}
 	ev := events.NewEvent{
 		TenantID:   rec.TenantID,
 		CampaignID: rec.CampaignID,
@@ -270,13 +308,89 @@ func (s *Server) ingestCapture(ctx context.Context, evType events.Type, token st
 	if !occurredAt.IsZero() {
 		ev.OccurredAt = occurredAt
 	}
-	if _, err := s.events.Append(ctx, ev); err != nil {
+
+	if shadow != nil {
+		_, err := s.events.AppendWithSidecar(ctx, ev, func(ctx context.Context, tx pgx.Tx, sev events.Event) error {
+			row := *shadow
+			row.EventID = sev.ID
+			row.CapturedAt = sev.OccurredAt
+			return s.vaults.Insert(ctx, tx, row)
+		})
+		switch {
+		case err == nil:
+			return "accepted", ""
+		case errors.Is(err, events.ErrInvalidTransition):
+			return "conflict", "event not allowed from the target's current state"
+		default:
+			// The whole transaction (event + vault row) rolled back. The
+			// names-only event must still stand per the 0.21.0 contract:
+			// re-append it WITHOUT the vault flag and report the failed
+			// vault write per item, so nothing pretends the full capture
+			// was secured. (Engine re-ingest is at-least-once; a retried
+			// batch dedupes vault rows via UNIQUE(event_id, kind) but may
+			// append a second names-only event — the same trade-off the
+			// plain retry path already has.)
+			slog.Warn("capture-vault write failed", "tenant_id", rec.TenantID, "err", err)
+			fb := ev
+			fb.Metadata = maps.Clone(meta)
+			delete(fb.Metadata, "vaulted")
+			if _, aerr := s.events.Append(ctx, fb); aerr != nil {
+				if errors.Is(aerr, events.ErrInvalidTransition) {
+					return "conflict", "event not allowed from the target's current state"
+				}
+				return "error", "append event"
+			}
+			return "vault_error", "capture-vault write failed"
+		}
+	}
+	if vaultFailure != nil {
+		slog.Warn("capture-vault write failed", "tenant_id", rec.TenantID, "err", vaultFailure)
+	}
+
+	_, err = s.events.Append(ctx, ev)
+	if err != nil {
 		if errors.Is(err, events.ErrInvalidTransition) {
 			return "conflict", "event not allowed from the target's current state"
 		}
 		return "error", "append event"
 	}
+	if vaultFailure != nil {
+		return "vault_error", "capture-vault write failed"
+	}
 	return "accepted", ""
+}
+
+// prepareVaultShadow builds the encrypted capture-vault shadow row for a
+// full_capture tenant (M12, ADR-0003). The payload sealed is the RAW
+// (pre-sanitization) ingest payload — the exact bytes the source sent. It
+// returns (nil, nil) when there is nothing to vault (empty payload): the
+// event is then a plain names-only append without a vaulted flag. A nil
+// cipher or an encryption failure returns (nil, err) — fail closed: without
+// the master key the platform must not pretend a capture was secured, and
+// nothing is stored in the vault.
+func (s *Server) prepareVaultShadow(rec recipient.Recipient, evType events.Type, raw json.RawMessage) (*capturevault.Row, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if s.cipher == nil {
+		return nil, errors.New("capture-vault: cipher not configured")
+	}
+	kind := capturevault.KindCreds
+	if evType == events.TypeSessionHijacked {
+		kind = capturevault.KindSession
+	}
+	enc, err := s.cipher.Encrypt(rec.TenantID, trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("capture-vault: encrypt: %w", err)
+	}
+	return &capturevault.Row{
+		TenantID:    rec.TenantID,
+		CampaignID:  rec.CampaignID,
+		RecipientID: rec.ID,
+		Kind:        kind,
+		PayloadEnc:  enc,
+	}, nil
 }
 
 // readBodyCapped reads the request body up to limit bytes.
@@ -285,8 +399,8 @@ func readBodyCapped(w http.ResponseWriter, r *http.Request, limit int64) ([]byte
 }
 
 // sanitizeEnginePayload enforces the capture-only boundary. Captured values
-// never reach the events table; only NAMES (form fields, cookie names) and a
-// non-secret host survive. Unknown keys are dropped.
+// never reach the events table; only NAMES (form fields, cookie names, token
+// names) and a non-secret host survive. Unknown keys are dropped.
 func sanitizeEnginePayload(evType events.Type, raw json.RawMessage) (map[string]any, error) {
 	out := map[string]any{}
 	if len(raw) == 0 {
@@ -323,6 +437,21 @@ func sanitizeEnginePayload(evType events.Type, raw json.RawMessage) (map[string]
 			}
 			sort.Strings(names)
 			out["cookies"] = names
+		}
+		// token_capture values (schema v2) follow the same names-only rule:
+		// only the captured token NAMES survive here; the values stay in
+		// process memory and the encrypted capture vault (full_capture).
+		var tokens map[string]string
+		if t, ok := in["tokens"]; ok && len(t) > 0 {
+			if err := json.Unmarshal(t, &tokens); err != nil {
+				return nil, errors.New("payload.tokens must be an object of name=value")
+			}
+			names := make([]string, 0, len(tokens))
+			for name := range tokens {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			out["tokens"] = names
 		}
 		var host string
 		if h, ok := in["host"]; ok {

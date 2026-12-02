@@ -13,6 +13,7 @@ import (
 
 	"phishforge/internal/bounce"
 	"phishforge/internal/candidate"
+	"phishforge/internal/capturevault"
 	"phishforge/internal/config"
 	"phishforge/internal/crypto"
 	"phishforge/internal/db"
@@ -235,6 +236,34 @@ func main() {
 			}
 		}()
 		logger.Info("domain expiry roll started", "interval", cfg.DomainExpiryRollInterval)
+	}
+
+	// Capture vault purge (M12, ADR-0003 rule 6): periodically hard-delete
+	// full-capture vault rows past the tenant's credential/session retention
+	// days when auto_purge is on. Always on — it is a no-op on an empty vault
+	// or when every tenant opted out; disableable via VAULT_PURGE_DISABLED.
+	if cfg.VaultPurgeDisabled {
+		logger.Info("capture vault purge disabled")
+	} else {
+		purger := capturevault.NewPurger(pool)
+		go func() {
+			ticker := time.NewTicker(cfg.VaultPurgeInterval)
+			defer ticker.Stop()
+			for {
+				n, err := purger.PurgeOnce(ctx)
+				if err != nil {
+					logger.Error("capture vault purge failed", "err", err)
+				} else if n > 0 {
+					logger.Info("capture vault purged", "rows", n)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		logger.Info("capture vault purge started", "interval", cfg.VaultPurgeInterval)
 	}
 
 	srv := asynq.NewServer(

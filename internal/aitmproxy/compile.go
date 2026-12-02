@@ -57,6 +57,42 @@ type Upstream struct {
 	Port   int
 }
 
+// Token-capture sources (schema v2, session.token_capture[*].in). Both are
+// evaluated against the SUCCESS RESPONSE (response-side token harvest).
+const (
+	TokenInBody   = "body"
+	TokenInHeader = "header"
+)
+
+// MaxSubfilterBodyBytes caps the response size sub_filters rewriting is applied
+// to; larger bodies pass through unrewritten (fail-safe passthrough).
+const MaxSubfilterBodyBytes int64 = 2 << 20 // 2 MiB
+
+// tokenCaptureMaxGroup bounds session.token_capture[*].group (0 = whole match).
+const tokenCaptureMaxGroup = 8
+
+// SubFilter is one compiled live response-rewrite rule (schema v2,
+// proxy.sub_filters). It is applied in ModifyResponse to responses whose media
+// type matches one of ContentTypes (default text/html), using RE2 replacement
+// with $1/${name} group expansion.
+type SubFilter struct {
+	Match        *regexp.Regexp
+	Replace      []byte
+	ContentTypes []string // lowercased media types; never empty after compile
+}
+
+// TokenCaptureRule is one compiled response-side token extractor (schema v2,
+// session.token_capture). In=body matches the success response body; in=header
+// matches each value of the named response header. Group selects the RE2
+// capture group (0 = whole match).
+type TokenCaptureRule struct {
+	Name   string
+	In     string
+	Header string
+	Re     *regexp.Regexp
+	Group  int
+}
+
 // Compiled is the runtime shape of a profile: everything the proxy needs to
 // serve a campaign, with no further profile lookups. It is produced once from a
 // schema-valid spec (InstantiateFlow already cleared the auth/MFA method).
@@ -90,6 +126,35 @@ type Compiled struct {
 	// AssetPolicy is phishing_facet.asset_policy (proxy | inline | strip) —
 	// how the clone's asset references are rewritten.
 	AssetPolicy string
+	// Hosts is the effective hostname set the proxy answers for (schema v2):
+	// the primary (Upstream.Host) first, then the declared hosts[] alternates
+	// (lowercased; a duplicate of the primary or of another entry is a compile
+	// error — the validator rejects duplicates at import, this is the fail-closed
+	// backstop for a tampered stored row). All of them forward to the SAME single
+	// upstream origin — v2 has no per-host upstreams. The alternates exist so
+	// clone rewriting treats sibling-host links as internal and so the future
+	// TLS exposure layer knows the name set.
+	Hosts []string
+	// SubFilters are the schema-v2 live response-rewrite rules
+	// (proxy.sub_filters), applied in ModifyResponse — deliberately separate
+	// from the static clone transform.
+	SubFilters []SubFilter
+	// TokenCapture are the schema-v2 response-side token extractors
+	// (session.token_capture), evaluated on the success response and shipped
+	// policy-blind in the session payload as "tokens" (ingest strips the
+	// values from the names-only event; the vault stores the raw payload).
+	TokenCapture []TokenCaptureRule
+	// SchemaVersion is the profile document version compiled from (1 or 2).
+	SchemaVersion int
+}
+
+// Alternates returns the declared hosts[] alternates (every effective host
+// except the primary).
+func (c Compiled) Alternates() []string {
+	if len(c.Hosts) <= 1 {
+		return nil
+	}
+	return c.Hosts[1:]
 }
 
 // errCompile wraps a compilation failure so the caller fails closed.
@@ -105,12 +170,16 @@ var errCompile = errors.New("aitmproxy: compile")
 //   - proxy.token_query_key / form_action_contains / max_body_bytes    -> Capture.* knobs
 //   - phishing_facet.login_page_url                                    -> Upstream
 //   - session.success_indicators                                       -> SuccessIndicators
+//   - proxy.sub_filters (v2)                                           -> SubFilters
+//   - session.token_capture (v2)                                       -> TokenCapture
+//   - hosts (v2)                                                       -> Hosts (primary first)
 //
 // It assumes the spec already passed import validation and the runtime gate
 // (InstantiateFlow); it still fails closed on any structural surprise so a
 // malformed stored row can never produce a half-configured proxy.
 func Compile(spec map[string]any) (Compiled, error) {
 	var c Compiled
+	c.SchemaVersion, _ = asInt(spec["version"])
 
 	auth, ok := asMap(spec["auth"])
 	if !ok {
@@ -216,6 +285,44 @@ func Compile(spec map[string]any) (Compiled, error) {
 		c.SuccessIndicators = append(c.SuccessIndicators, out)
 	}
 
+	// session.token_capture (schema v2): response-side token extractors. A
+	// body rule forces the response body to be read (NeedsBody).
+	if tcs, ok := asList(sess["token_capture"]); ok {
+		for i, raw := range tcs {
+			tc, ok := asMap(raw)
+			if !ok {
+				return Compiled{}, fmt.Errorf("%w: token_capture[%d] is not a mapping", errCompile, i)
+			}
+			rule := TokenCaptureRule{}
+			rule.Name, _ = tc["name"].(string)
+			rule.In, _ = tc["in"].(string)
+			switch rule.In {
+			case TokenInBody:
+			case TokenInHeader:
+				rule.Header, _ = tc["header"].(string)
+				if rule.Header == "" {
+					return Compiled{}, fmt.Errorf("%w: token_capture[%d] in=header requires header", errCompile, i)
+				}
+			default:
+				return Compiled{}, fmt.Errorf("%w: token_capture[%d] in must be body|header, got %q", errCompile, i, rule.In)
+			}
+			pat, _ := tc["match"].(string)
+			re, err := regexp.Compile(pat)
+			if err != nil {
+				return Compiled{}, fmt.Errorf("%w: token_capture[%d] bad regex: %v", errCompile, i, err)
+			}
+			rule.Re = re
+			rule.Group, _ = asInt(tc["group"])
+			if rule.Group < 0 || rule.Group > tokenCaptureMaxGroup {
+				return Compiled{}, fmt.Errorf("%w: token_capture[%d] group %d out of range 0..%d", errCompile, i, rule.Group, tokenCaptureMaxGroup)
+			}
+			c.TokenCapture = append(c.TokenCapture, rule)
+			if rule.In == TokenInBody {
+				c.NeedsBody = true
+			}
+		}
+	}
+
 	// proxy.* knobs (all optional; apply engineconfig defaults).
 	c.Capture.TokenQueryKey = DefaultTokenQueryKey
 	c.Capture.MaxBodyBytes = DefaultMaxBodyBytes
@@ -228,6 +335,37 @@ func Compile(spec map[string]any) (Compiled, error) {
 		}
 		if mb, ok := asInt(proxy["max_body_bytes"]); ok && mb > 0 {
 			c.Capture.MaxBodyBytes = int64(mb)
+		}
+		// proxy.sub_filters (schema v2): live response-rewrite rules.
+		if sfs, ok := asList(proxy["sub_filters"]); ok {
+			for i, raw := range sfs {
+				sf, ok := asMap(raw)
+				if !ok {
+					return Compiled{}, fmt.Errorf("%w: sub_filters[%d] is not a mapping", errCompile, i)
+				}
+				pat, _ := sf["match"].(string)
+				re, err := regexp.Compile(pat)
+				if err != nil {
+					return Compiled{}, fmt.Errorf("%w: sub_filters[%d] bad regex: %v", errCompile, i, err)
+				}
+				out := SubFilter{Match: re}
+				if rep, ok := sf["replace"].(string); ok {
+					out.Replace = []byte(rep)
+				}
+				if cts, ok := asList(sf["content_types"]); ok {
+					for _, rawCT := range cts {
+						ct, _ := rawCT.(string)
+						ct = strings.ToLower(strings.TrimSpace(ct))
+						if ct != "" && !containsStr(out.ContentTypes, ct) {
+							out.ContentTypes = append(out.ContentTypes, ct)
+						}
+					}
+				}
+				if len(out.ContentTypes) == 0 {
+					out.ContentTypes = []string{"text/html"}
+				}
+				c.SubFilters = append(c.SubFilters, out)
+			}
 		}
 	}
 
@@ -245,6 +383,27 @@ func Compile(spec map[string]any) (Compiled, error) {
 	c.LoginPageURL = lpu
 	c.CloneStrategy, _ = facet["clone_strategy"].(string)
 	c.AssetPolicy, _ = facet["asset_policy"].(string)
+
+	// hosts (schema v2): declared alternates. The upstream host is the
+	// implicit primary and always leads the effective set. Compile assumes a
+	// schema-valid spec; it still fails closed on structural surprises
+	// (empty or duplicated entries).
+	c.Hosts = []string{up.Host}
+	seenHosts := map[string]bool{strings.ToLower(up.Host): true}
+	if hs, ok := asList(spec["hosts"]); ok {
+		for i, raw := range hs {
+			h, _ := raw.(string)
+			h = strings.ToLower(strings.TrimSpace(h))
+			if h == "" || strings.ContainsAny(h, "/:?#") {
+				return Compiled{}, fmt.Errorf("%w: hosts[%d] is not a plain hostname", errCompile, i)
+			}
+			if seenHosts[h] {
+				return Compiled{}, fmt.Errorf("%w: hosts[%d] %q duplicates a known host", errCompile, i, h)
+			}
+			seenHosts[h] = true
+			c.Hosts = append(c.Hosts, h)
+		}
+	}
 
 	return c, nil
 }
@@ -297,4 +456,13 @@ func asInt(v any) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+func containsStr(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
