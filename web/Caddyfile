@@ -1,0 +1,12 @@
+# Static server for the built Vite app (inside the web image).
+# Listens on 8080 so the edge can proxy without privileged ports.
+{
+	admin off
+}
+
+:8080 {
+	root * /srv/public
+	encode gzip zstd
+	try_files {path} /index.html
+	file_server
+}

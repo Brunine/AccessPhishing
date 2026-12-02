@@ -1,0 +1,18 @@
+# Root build context serves the Go image (cmd/ + internal/ only).
+# Everything here is deliberately excluded from the api/worker image.
+.git
+.env
+**/.env
+.dockerignore
+Dockerfile
+bin/
+data/
+migrate.exe
+PR_BODY.md
+*.md
+deploy/
+docs/
+migrations/
+services/
+test/
+web/
