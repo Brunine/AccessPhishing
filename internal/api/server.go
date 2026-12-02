@@ -113,8 +113,8 @@ type Deps struct {
 	// Either nil keeps the dns-credential and record-automation endpoints
 	// fail-closed (503). AITMFrontIP is the public IPv4 the proxy-record
 	// endpoint points A records at; empty keeps that endpoint 400.
-	DNSService   *dns.Service
-	DNSCreds     *dns.Credentials
+	DNSService  *dns.Service
+	DNSCreds    *dns.Credentials
 	AITMFrontIP string
 	// TLSInspector probes a host's leaf certificate for domain diagnostics; nil
 	// uses dnsdiag.TLS. Injected in tests to supply a certificate with a known
