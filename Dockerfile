@@ -1,4 +1,5 @@
-# PhishForge orchestrator image — builds BOTH service binaries (api, worker).
+# PhishForge orchestrator image — builds the service binaries (api, worker)
+# and the seed tool (first-tenant bootstrap; see deploy/README.md).
 # The compose stack runs this image twice: the default CMD starts the API;
 # the worker service overrides the command to /usr/local/bin/worker.
 FROM golang:1.26-alpine AS build
@@ -13,7 +14,8 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 RUN go build -ldflags="-s -w" -o /out/api ./cmd/api \
- && go build -ldflags="-s -w" -o /out/worker ./cmd/worker
+ && go build -ldflags="-s -w" -o /out/worker ./cmd/worker \
+ && go build -ldflags="-s -w" -o /out/seed ./cmd/devtools/seed
 
 FROM alpine:3.20
 
@@ -25,6 +27,7 @@ RUN apk add --no-cache ca-certificates \
 
 COPY --from=build --chown=pf:pf /out/api /usr/local/bin/api
 COPY --from=build --chown=pf:pf /out/worker /usr/local/bin/worker
+COPY --from=build --chown=pf:pf /out/seed /usr/local/bin/seed
 
 WORKDIR /app
 USER pf

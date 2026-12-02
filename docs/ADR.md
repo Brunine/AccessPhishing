@@ -335,3 +335,62 @@ wrong shape; exposing the campaign listeners themselves is unsafe.
   apply, which is the intended behavior.
 - **−** `Issuer` trusts the Cloudflare API for DNS-01; a token with Zone:Read
   + DNS:Edit is required and its scope is the operator's responsibility.
+
+## ADR-0005 — Tenant provisioning is API-atomic; the first tenant stays DB-direct (M13b)
+
+**Status:** Accepted — 2026-12-02. Implemented (POST /tenants bootstrap block +
+the compose profile-gated bootstrap one-shot).
+
+### Context
+
+M13a shipped the production compose stack with a documented limitation: no
+built-in first-tenant bootstrap. With an empty database no principal exists, so
+no API call can create the first tenant — the chicken-and-egg that
+`cmd/devtools/seed` solves by talking to `DATABASE_URL` directly. Every tenant
+after the first, though, is provisioned by a platform admin through the API —
+and `POST /tenants` only created the bare tenant row: the admin needed three
+separate calls (tenant, user, key) with no atomicity, so a failure in between
+leaves a tenant that exists but cannot authenticate anyone.
+
+### Decision
+
+1. **Provisioning is one atomic API call.** `POST /tenants` accepts an optional
+   `bootstrap` block (`{email, role?, key_name?}`). When present, the tenant
+   row, the initial admin user, and the user's first API key are created in ONE
+   transaction with their audits (`tenant.create` under the caller's tenant;
+   `user.create` and `apikey.create` under the new tenant). The plaintext token
+   is returned exactly once in the response's `bootstrap` object and only ever
+   stored as a bcrypt hash — it never enters the audit log.
+
+2. **Fail closed on partial provisioning.** Any failure — 409 slug conflict,
+   rejected bootstrap payload, storage error — rolls back the whole
+   transaction: no tenant, no user, no key. A half-provisioned tenant cannot
+   exist.
+
+3. **The first tenant stays DB-direct by design.** A bootstrap API endpoint
+   would need a pre-shared out-of-band trust secret — a new authentication
+   surface for zero capability gain, since a one-shot container on the host has
+   exactly the same trust level as the seed's direct `DATABASE_URL` access. The
+   compose stack automates the seed instead: a profile-gated one-shot
+   `bootstrap` service runs the seed binary with `PF_BOOTSTRAP_*` env values,
+   so `docker compose --profile bootstrap run --rm bootstrap` is the documented
+   first-boot step. Tenant/user rows are idempotent (`ON CONFLICT DO
+   NOTHING`); reruns mint an additional key (documented — revoke the surplus
+   via the API).
+
+4. **No migration; OpenAPI 0.22.0.** Provisioning composes existing tables
+   (`tenants`, `users`, `api_keys`). The API change is additive: without the
+   bootstrap block, `POST /tenants` behaves exactly as before.
+
+### Consequences
+
+- **+** One-call tenant onboarding with a usable credential; every step audited
+  in-tx; nothing half-provisioned survives a failure.
+- **+** No new authentication surface: the API provisions only from an
+  authenticated platform-admin principal; the first-tenant path keeps the
+  host-trust boundary it already had.
+- **−** The provisioning response is the second API response carrying a
+  plaintext token (precedent: `POST /api-keys`); transport security remains the
+  deployment's TLS story (deploy/README.md).
+- **−** Seed reruns mint an extra key per run (upsert semantics); the operator
+  revokes the surplus via the API.

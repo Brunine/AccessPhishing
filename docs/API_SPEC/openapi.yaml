@@ -1,8 +1,19 @@
 openapi: 3.1.0
 info:
   title: PhishForge Orchestrator API
-  version: 0.21.0
+  version: 0.22.0
   description: >
+    0.22.0 adds M13b tenant provisioning automation: POST /tenants accepts an
+    optional bootstrap block {email, role?, key_name?} — the tenant, its
+    initial admin user and the user's first API key are provisioned in ONE
+    transaction (any failure rolls back everything; slug conflicts stay 409).
+    The response gains an optional bootstrap object {user, api_key_id, token}
+    where token is the pf_... secret shown exactly once at provisioning; only
+    its bcrypt hash is stored and it never enters the audit log. Omitting the
+    block leaves POST /tenants unchanged (bare tenant). The first-tenant
+    bootstrap remains DB-direct (cmd/devtools/seed), automated in the
+    production compose stack via the profile-gated one-shot bootstrap service
+    (see deploy/README.md).
     0.21.0 adds M12: the full-capture vault. GET/PATCH /tenants/{id}/policy
     surface the per-tenant capture/retention policy — capture is
     capture_only|full_capture (migration 0023 renames the stored enum label
@@ -136,13 +147,23 @@ paths:
               properties:
                 name: { type: string }
                 slug: { type: string }
+                bootstrap:
+                  $ref: "#/components/schemas/TenantBootstrapRequest"
             example: { name: "Acme Corp", slug: "acme" }
       responses:
         "201":
-          description: Created
+          description: >
+            Created. With a bootstrap block the response additionally carries
+            the bootstrap object (user, api_key_id and the one-time token).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Tenant" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Tenant"
+                  - type: object
+                    properties:
+                      bootstrap:
+                        $ref: "#/components/schemas/TenantBootstrapResult"
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
@@ -2245,6 +2266,28 @@ components:
         status:     { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    TenantBootstrapRequest:
+      type: object
+      description: >
+        Optional atomic bootstrap (M13b): provisions the initial admin user and
+        its first API key in the same transaction as the tenant. Omit to create
+        a bare tenant.
+      required: [email]
+      properties:
+        email:    { type: string, format: email }
+        role:     { type: string, enum: [admin, operator, viewer], default: admin }
+        key_name: { type: string, default: bootstrap }
+    TenantBootstrapResult:
+      type: object
+      description: >
+        Present only when the request carried a bootstrap block. The token is
+        returned once and never stored in plaintext (bcrypt hash only).
+      properties:
+        user:       { $ref: "#/components/schemas/User" }
+        api_key_id: { type: string, format: uuid }
+        token:
+          type: string
+          description: "pf_<keyID>.<secret> — shown exactly once; never logged, never audited."
     PlatformTenant:
       type: object
       description: One tenant's headline rollup for the cross-tenant console.

@@ -20,6 +20,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"phishforge/internal/audit"
+	"phishforge/internal/db"
 )
 
 const tokenPrefix = "pf_"
@@ -74,6 +75,30 @@ func (s *Service) Create(ctx context.Context, tenantID, userID uuid.UUID, name s
 	if name == "" {
 		return "", Key{}, fmt.Errorf("apikey: name is required")
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", Key{}, fmt.Errorf("apikey: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	token, k, err := CreateInTx(ctx, tx, tenantID, userID, name)
+	if err != nil {
+		return "", Key{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", Key{}, fmt.Errorf("apikey: commit: %w", err)
+	}
+	return token, k, nil
+}
+
+// CreateInTx mints a key inside a caller-managed transaction (M13b tenant
+// provisioning: tenant + bootstrap admin + first key must commit atomically).
+// It only inserts the hashed key and writes the audit entry — commit and
+// rollback belong to the caller.
+func CreateInTx(ctx context.Context, q db.Querier, tenantID, userID uuid.UUID, name string) (string, Key, error) {
+	if name == "" {
+		return "", Key{}, fmt.Errorf("apikey: name is required")
+	}
 	secret, err := randomSecret()
 	if err != nil {
 		return "", Key{}, err
@@ -84,23 +109,17 @@ func (s *Service) Create(ctx context.Context, tenantID, userID uuid.UUID, name s
 	}
 	id := uuid.New()
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return "", Key{}, fmt.Errorf("apikey: begin: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
 	var k Key
 	const ins = `
 INSERT INTO api_keys (id, tenant_id, user_id, name, key_hash)
 VALUES ($1, $2, $3, $4, $5)
 RETURNING id, tenant_id, user_id, name, created_at`
-	if err := tx.QueryRow(ctx, ins, id, tenantID, userID, name, string(hash)).
+	if err := q.QueryRow(ctx, ins, id, tenantID, userID, name, string(hash)).
 		Scan(&k.ID, &k.TenantID, &k.UserID, &k.Name, &k.CreatedAt); err != nil {
 		return "", Key{}, fmt.Errorf("apikey: insert: %w", err)
 	}
 
-	if err := audit.Write(ctx, tx, audit.Entry{
+	if err := audit.Write(ctx, q, audit.Entry{
 		TenantID:   tenantID,
 		ActorID:    userID,
 		Action:     "apikey.create",
@@ -111,9 +130,6 @@ RETURNING id, tenant_id, user_id, name, created_at`
 		return "", Key{}, err
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return "", Key{}, fmt.Errorf("apikey: commit: %w", err)
-	}
 	return tokenPrefix + id.String() + "." + secret, k, nil
 }
 
