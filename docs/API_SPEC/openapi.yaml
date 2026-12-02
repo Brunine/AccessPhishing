@@ -2822,7 +2822,10 @@ components:
         recipient_id: { type: string, format: uuid }
         contact_id:   { type: string, format: uuid, description: set when the recipient has a contact; absent otherwise }
         host:         { type: string, description: upstream login host the session belongs to }
-        cookie_names: { type: array, items: { type: string } }
+        cookie_names:
+          type: array
+          items: { type: string }
+          description: names only, in fixed byte (C-collation) order
         captured_at:  { type: string, format: date-time }
     AppProfile:
       type: object

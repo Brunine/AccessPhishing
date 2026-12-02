@@ -90,13 +90,16 @@ type SessionCipher struct {
 
 // ListSessions returns the campaign's full-capture session rows, oldest
 // first, tenant- and campaign-scoped. Cookie names are read from the
-// names-only event metadata (zero decryption); an empty campaign returns an
-// empty slice.
+// names-only event metadata (zero decryption) and sorted in fixed byte
+// (C-collation) order — pinned explicitly so the list is identical on every
+// deployment regardless of the database's default collation/libc (a UTF-8
+// locale under glibc sorts case-insensitively, under musl it does not).
+// An empty campaign returns an empty slice.
 func (r *Repository) ListSessions(ctx context.Context, q db.Querier, tenantID, campaignID uuid.UUID) ([]SessionSummary, error) {
 	const sql = `
 SELECT v.id, v.recipient_id, e.contact_id,
        COALESCE(e.metadata->>'host',''),
-       array(SELECT jsonb_array_elements_text(e.metadata->'cookies') ORDER BY 1),
+       array(SELECT k FROM jsonb_array_elements_text(e.metadata->'cookies') AS t(k) ORDER BY k COLLATE "C"),
        v.captured_at
 FROM capture_vault v
 JOIN events e ON e.id = v.event_id

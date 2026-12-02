@@ -204,7 +204,9 @@ func TestSessions_ListExport_EngineSource(t *testing.T) {
 		t.Fatalf("engine session batch result: accepted=%d results=%v (%s)", accepted, results, body)
 	}
 
-	// List: metadata only — names arrive sorted (SQL ORDER BY 1), values never.
+	// List: metadata only — names arrive in fixed byte (C-collation) order,
+	// pinned in SQL so the order is locale-independent (glibc vs musl differ
+	// under the same declared en_US.utf8). Values never.
 	code, body = do(t, srv.URL, http.MethodGet, "/api/v1/campaigns/"+camp.String()+"/sessions", opTok, nil)
 	if code != http.StatusOK {
 		t.Fatalf("sessions list: want 200, got %d (%s)", code, body)
