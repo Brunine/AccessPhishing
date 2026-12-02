@@ -81,6 +81,31 @@ func (r *Repository) GetByID(ctx context.Context, q db.Querier, tenantID, id uui
 	return d, nil
 }
 
+// FindByNameGlobal loads EVERY domain named name across all tenants (M13c).
+// Names are only tenant-unique, so a hostname presented to the shared public
+// front can legitimately match 0, 1 or several rows; the caller decides
+// (single row = owned, several = ambiguous, fail closed).
+func (r *Repository) FindByNameGlobal(ctx context.Context, q db.Querier, name string) ([]Domain, error) {
+	const sql = `SELECT ` + cols + ` FROM domains WHERE name = $1 ORDER BY created_at, id`
+	rows, err := q.Query(ctx, sql, name)
+	if err != nil {
+		return nil, fmt.Errorf("domain: find by name global: %w", err)
+	}
+	defer rows.Close()
+	var out []Domain
+	for rows.Next() {
+		d, err := scan(rows)
+		if err != nil {
+			return nil, fmt.Errorf("domain: find by name global: %w", err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("domain: find by name global: %w", err)
+	}
+	return out, nil
+}
+
 // GetByName loads a domain by its (tenant-unique) name within a tenant, or
 // ErrNotFound. Used by the M8d candidate-import reconciliation path to find an
 // already-imported domain without relying on a failed INSERT (which would abort

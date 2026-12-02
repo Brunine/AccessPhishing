@@ -24,6 +24,7 @@ import (
 	"phishforge/internal/client"
 	"phishforge/internal/contact"
 	"phishforge/internal/crypto"
+	"phishforge/internal/dns"
 	"phishforge/internal/dnsdiag"
 	"phishforge/internal/domain"
 	"phishforge/internal/engagement"
@@ -107,6 +108,14 @@ type Deps struct {
 	// keeps every proxy localhost-only and exposure requests fail closed (400).
 	AITMFront     aitmproxy.CertSource
 	AITMFrontAddr string
+	// M13c DNS automation: DNSService resolves tenant-first/platform-fallback
+	// provider credentials and DNSCreds persists them (AES-GCM ciphertexts).
+	// Either nil keeps the dns-credential and record-automation endpoints
+	// fail-closed (503). AITMFrontIP is the public IPv4 the proxy-record
+	// endpoint points A records at; empty keeps that endpoint 400.
+	DNSService   *dns.Service
+	DNSCreds     *dns.Credentials
+	AITMFrontIP string
 	// TLSInspector probes a host's leaf certificate for domain diagnostics; nil
 	// uses dnsdiag.TLS. Injected in tests to supply a certificate with a known
 	// NotAfter. Like the DNS resolver, it is only ever given a stored domain name.
@@ -158,6 +167,9 @@ type Server struct {
 	users        *user.Repository
 	aitm         *aitmproxy.Manager
 	aitmFront    *aitmproxy.Front
+	dnsSvc       *dns.Service
+	dnsCreds     *dns.Credentials
+	frontIP      string
 	cloneDir     string
 	cloneHTTP    *http.Client
 }
@@ -258,6 +270,9 @@ func NewServer(d Deps) *Server {
 		aitm:         aitmproxy.NewManager(d.AITMProxyPortMin, d.AITMProxyPortMax, nil),
 		cloneDir:     cloneDir,
 		cloneHTTP:    cloneHTTP,
+		dnsSvc:       d.DNSService,
+		dnsCreds:     d.DNSCreds,
+		frontIP:      d.AITMFrontIP,
 	}
 	// Shared public HTTPS front (M12 Phase F). Without a certificate source the
 	// manager stays exposer-less and exposure requests fail closed
@@ -308,6 +323,12 @@ func (s *Server) Router() http.Handler {
 				// audited in-transaction (tenant.policy.update).
 				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/policy", s.getTenantPolicy)
 				r.With(auth.RequireRole(auth.RoleAdmin)).Patch("/{id}/policy", s.patchTenantPolicy)
+				// M13c: tenant-brought DNS provider credentials. Read is operator
+				// (own tenant unless platform admin); write/delete are admin and
+				// audited in-transaction. Ciphertext never leaves the API.
+				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/dns-credentials", s.listDNSCredentials)
+				r.With(auth.RequireRole(auth.RoleAdmin)).Put("/{id}/dns-credentials", s.upsertDNSCredential)
+				r.With(auth.RequireRole(auth.RoleAdmin)).Delete("/{id}/dns-credentials/{cid}", s.deleteDNSCredential)
 			})
 
 			// Campaigns, scoped to the principal's tenant (operator or above).
@@ -407,6 +428,11 @@ func (s *Server) Router() http.Handler {
 				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/diagnostics", s.domainDiagnostics)
 				r.With(auth.RequireRole(auth.RoleOperator)).Post("/{id}/verification", s.createDomainVerification)
 				r.With(auth.RequireRole(auth.RoleOperator)).Post("/{id}/verification/{vid}/check", s.checkDomainVerification)
+				// M13c DNS automation: place the verification TXT through the
+				// tenant's provider and immediately check; point a verified
+				// hostname at the public proxy front. Both fail closed.
+				r.With(auth.RequireRole(auth.RoleOperator)).Post("/{id}/dns/verification", s.autoDomainVerification)
+				r.With(auth.RequireRole(auth.RoleOperator)).Post("/{id}/dns/proxy-record", s.createProxyRecord)
 				r.With(auth.RequireRole(auth.RoleOperator)).Post("/{id}/assign", s.assignDomain)
 				r.With(auth.RequireRole(auth.RoleOperator)).Get("/{id}/assignments", s.listDomainAssignments)
 				r.With(auth.RequireRole(auth.RoleAdmin)).Post("/{id}/assignments/{aid}/authorize", s.authorizeDomainAssignment)

@@ -1,8 +1,25 @@
 openapi: 3.1.0
 info:
   title: PhishForge Orchestrator API
-  version: 0.22.0
+  version: 0.23.0
   description: >
+    0.23.0 adds M13c DNS automation (ADR-0006). Tenants store per-provider DNS
+    credentials (AES-256-GCM encrypted at rest; GET/PUT/DELETE
+    /tenants/{id}/dns-credentials — plaintext tokens are never returned,
+    logged, or audited; one active credential per provider). The platform
+    automates the two domain-onboarding record operations through the
+    tenant's provider (platform token as fallback): POST
+    /domains/{id}/dns/verification mints the verification, places the
+    _phishforge.<domain> TXT (pf-domain-verify=<token>) and immediately runs
+    the standard check (verified may still be false if DNS has not propagated);
+    POST /domains/{id}/dns/proxy-record ensures an A record for a verified
+    domain (or subdomain) pointing at AITMPROXY_FRONT_IP and refuses to
+    overwrite a live record pointing elsewhere (409). No usable credential or
+    unmanaged zone is 409; provider API errors are 502. When ACME is
+    configured, proxy-front certificates for inventory hostnames are now
+    issued under the OWNING tenant's account (per-tenant resolver, cached
+    under CertDir/<tenantID>), falling back to the platform issuer for
+    non-inventory hosts.
     0.22.0 adds M13b tenant provisioning automation: POST /tenants accepts an
     optional bootstrap block {email, role?, key_name?} — the tenant, its
     initial admin user and the user's first API key are provisioned in ONE
@@ -279,6 +296,69 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/TenantPolicy" } } } }
         "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /tenants/{id}/dns-credentials:
+    get:
+      operationId: listTenantDnsCredentials
+      summary: List the tenant's DNS provider credentials (operator, own tenant; admin any)
+      description: >
+        M13c (ADR-0006). Metadata only — the AES-GCM ciphertext never leaves
+        the persistence layer. Non-admin callers may only list their own
+        tenant's credentials; another tenant's id is 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/DnsCredential" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: upsertTenantDnsCredential
+      summary: Store or replace a DNS provider credential (admin)
+      description: >
+        M13c (ADR-0006). One active credential per (tenant, provider):
+        re-saving replaces the secret. The token is AES-256-GCM encrypted
+        per tenant (ARTIFACT_ENC_KEY) before storage and never echoed back,
+        logged, or audited. Audited in-transaction as dns.credential.upsert
+        (provider/label/credential_id only).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DnsCredentialUpsert" }
+      responses:
+        "200": { description: Stored, content: { application/json: { schema: { $ref: "#/components/schemas/DnsCredential" } } } }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /tenants/{id}/dns-credentials/{cid}:
+    delete:
+      operationId: deleteTenantDnsCredential
+      summary: Delete a DNS provider credential (admin)
+      description: >
+        M13c (ADR-0006). Audited in-transaction as dns.credential.delete.
+        Unknown or cross-tenant id is the same 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
@@ -1215,6 +1295,65 @@ paths:
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
         "409": { description: Verification or domain not in the required state, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+
+  /domains/{id}/dns/verification:
+    post:
+      operationId: autoDomainVerification
+      summary: Place the verification TXT via the tenant's DNS provider and check it (operator)
+      description: >
+        M13c (ADR-0006). Mints the verification (the same rows and
+        domain.verification.create audit as the manual endpoint), places the
+        _phishforge.<domain> TXT record (pf-domain-verify=<token>) through the
+        tenant's provider credential (platform token fallback), then
+        immediately runs the standard check and promotes the domain on
+        success. The verification rows commit before any provider call; a
+        failed placement leaves the pending row (retrying expires it) and
+        returns 502. verified=false in the 200 response means the check ran
+        but the TXT is not visible yet (propagation) — retrying the check is
+        safe. The provider is the domain's dns_provider when supported, else
+        cloudflare. No usable credential is 409; a zone the account does not
+        manage is 409.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Verification placed and checked, content: { application/json: { schema: { $ref: "#/components/schemas/DnsAutoVerificationResult" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { description: No usable credential, unmanaged zone, or wrong lifecycle state, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "502": { description: DNS provider API error, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+
+  /domains/{id}/dns/proxy-record:
+    post:
+      operationId: createProxyRecord
+      summary: Point a verified hostname at the public proxy front (operator)
+      description: >
+        M13c (ADR-0006). Ensures an A record at hostname (the domain itself
+        or one of its subdomains) pointing at AITMPROXY_FRONT_IP through the
+        tenant's provider credential (platform token fallback). The domain
+        must be verified/authorized/active (409 otherwise); the front IP must
+        be configured (400 otherwise). An existing A record pointing elsewhere
+        is 409 — repointing live DNS is never automatic. Audited as
+        domain.dns.proxy_record.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hostname]
+              properties:
+                hostname: { type: string }
+      responses:
+        "200": { description: A record ensured, content: { application/json: { schema: { $ref: "#/components/schemas/DnsProxyRecordResult" } } } }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { description: Wrong domain state, unmanaged zone, or A-record conflict, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "502": { description: DNS provider API error, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
 
   /domains/{id}/assign:
     post:
@@ -2846,6 +2985,49 @@ components:
         event_retention_days:      { type: integer, minimum: 0, maximum: 3650 }
         artifact_retention_days:   { type: integer, minimum: 0, maximum: 3650 }
         auto_purge:                { type: boolean }
+    DnsCredential:
+      type: object
+      description: >
+        M13c — a stored DNS provider credential (metadata only; the AES-GCM
+        ciphertext never leaves the persistence layer).
+      properties:
+        id:         { type: string, format: uuid }
+        tenant_id:  { type: string, format: uuid }
+        provider:   { type: string, enum: [cloudflare] }
+        label:      { type: string, nullable: true }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+      required: [id, tenant_id, provider, created_by, created_at, updated_at]
+    DnsCredentialUpsert:
+      type: object
+      description: M13c — PUT /tenants/{id}/dns-credentials body; the token is stored encrypted and never returned.
+      properties:
+        provider: { type: string, enum: [cloudflare] }
+        token:    { type: string, maxLength: 4096, description: provider API token; stored AES-256-GCM encrypted per tenant }
+        label:    { type: string, maxLength: 200 }
+      required: [provider, token]
+    DnsAutoVerificationResult:
+      type: object
+      description: M13c — result of the automated verification placement + immediate check.
+      properties:
+        verification_id: { type: string, format: uuid }
+        hostname:        { type: string }
+        txt_record:      { type: string }
+        verified:        { type: boolean }
+        promoted:        { type: boolean }
+        dns_provider:    { type: string }
+        dns_source:      { type: string, enum: [tenant, platform] }
+        txt_records:     { type: array, items: { type: string } }
+        lookup_error:    { type: string }
+    DnsProxyRecordResult:
+      type: object
+      description: M13c — result of the proxy-front A-record automation.
+      properties:
+        hostname: { type: string }
+        ip:       { type: string }
+        provider: { type: string }
+        source:   { type: string, enum: [tenant, platform] }
     SessionList:
       type: object
       description: M12 — metadata for a campaign's captured AiTM sessions (values are never included).

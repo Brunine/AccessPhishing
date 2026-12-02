@@ -17,6 +17,8 @@ import (
 	"phishforge/internal/config"
 	"phishforge/internal/crypto"
 	"phishforge/internal/db"
+	"phishforge/internal/dns"
+	"phishforge/internal/domain"
 	"phishforge/internal/engine"
 	"phishforge/internal/llm"
 	"phishforge/internal/osintclient"
@@ -94,6 +96,23 @@ func main() {
 	// process), otherwise per-host static PEM files under AITMPROXY_CERT_DIR.
 	// Without either source the front stays disabled and exposure requests
 	// return 400 (fail closed in the handler).
+	// M13c DNS automation: per-tenant provider credentials plus the
+	// platform-level fallback. Needs the artifact cipher (AES-GCM at rest);
+	// without it the DNS endpoints stay disabled (handlers fail closed 503),
+	// mirroring the sending-profile behavior.
+	var dnsCreds *dns.Credentials
+	var dnsSvc *dns.Service
+	if cipher != nil {
+		dnsCreds = dns.NewCredentials()
+		platformToken := cfg.CloudflareAPIToken
+		dnsSvc = dns.NewService(dnsCreds, cipher, nil, func(provider string) (dns.Provider, bool) {
+			if provider == dns.ProviderCloudflare && platformToken != "" {
+				return &dns.Cloudflare{Token: platformToken}, true
+			}
+			return nil, false
+		})
+	}
+
 	var frontCerts aitmproxy.CertSource
 	if cfg.AITMFrontEnabled {
 		switch {
@@ -102,10 +121,22 @@ func main() {
 				logger.Error("ACME proxy certificates require ACME_DNS_PROVIDER=cloudflare and CLOUDFLARE_API_TOKEN")
 				os.Exit(1)
 			}
-			cf := &acme.Cloudflare{Token: cfg.CloudflareAPIToken}
-			frontCerts = acme.NewIssuer(cfg.ACMEDirectoryURL, cfg.AITMCertDir, cfg.ACMEContact, cf, logger)
+			cf := &dns.Cloudflare{Token: cfg.CloudflareAPIToken}
+			platformIssuer := acme.NewIssuer(cfg.ACMEDirectoryURL, cfg.AITMCertDir, cfg.ACMEContact, cf, logger)
+			// M13c: per-tenant certificate resolution — an inventory hostname is
+			// issued under the OWNING tenant's credential (its own ACME account,
+			// cached under CertDir/<tenantID>); hosts outside the inventory fall
+			// through to the platform issuer above. Without the cipher there is
+			// no per-tenant resolution, so the platform issuer stands alone.
+			if dnsSvc != nil {
+				frontCerts = dns.NewCertResolver(pool, domain.NewRepository(), dnsSvc, platformIssuer,
+					cfg.ACMEDirectoryURL, cfg.ACMEContact, cfg.AITMCertDir, logger)
+			} else {
+				frontCerts = platformIssuer
+			}
 			logger.Info("aitm front enabled: ACME DNS-01 certificates",
-				"acme_directory", cfg.ACMEDirectoryURL, "cert_dir", cfg.AITMCertDir, "front_addr", cfg.AITMFrontAddr)
+				"acme_directory", cfg.ACMEDirectoryURL, "cert_dir", cfg.AITMCertDir, "front_addr", cfg.AITMFrontAddr,
+				"per_tenant_resolution", dnsSvc != nil)
 		default:
 			if fi, err := os.Stat(cfg.AITMCertDir); err != nil || !fi.IsDir() {
 				logger.Error("AITMPROXY_FRONT_ENABLED requires a certificate source: ACME_DIRECTORY_URL, or per-host .crt/.key pairs under AITMPROXY_CERT_DIR (missing)",
@@ -137,6 +168,9 @@ func main() {
 		AITMProxyCloneTimeout: cfg.AITMProxyCloneTimeout,
 		AITMFront:             frontCerts,
 		AITMFrontAddr:         cfg.AITMFrontAddr,
+		AITMFrontIP:           cfg.AITMFrontIP,
+		DNSService:            dnsSvc,
+		DNSCreds:              dnsCreds,
 		TLSExpiringThreshold:  cfg.DomainTLSExpiringThreshold,
 	})
 	srv := &http.Server{

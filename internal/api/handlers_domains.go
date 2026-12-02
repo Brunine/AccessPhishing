@@ -519,36 +519,49 @@ func (s *Server) checkDomainVerification(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	if resp, ok := s.runVerificationCheck(w, r, p, id, vid, nil); ok {
+		httpx.JSON(w, http.StatusOK, resp)
+	}
+}
+
+// runVerificationCheck is the shared verification-check core: load the domain
+// and verification, run the bounded TXT ownership lookup, mark the result,
+// promote the domain when verified, audit in-transaction. extraMeta (nil for
+// the manual endpoint) is merged into the audit metadata so the automated
+// path records its provider context. Returns the response map and false when
+// a problem response has already been written.
+func (s *Server) runVerificationCheck(w http.ResponseWriter, r *http.Request, p auth.Principal, domainID, vid uuid.UUID, extraMeta map[string]any) (map[string]any, bool) {
+	id := domainID
 
 	tx, err := s.pool.Begin(r.Context())
 	if err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "begin transaction")
-		return
+		return nil, false
 	}
 	defer tx.Rollback(r.Context())
 
 	d, err := s.domains.GetByID(r.Context(), tx, p.TenantID, id)
 	if errors.Is(err, domain.ErrNotFound) {
 		httpx.Problem(w, r, http.StatusNotFound, "not found", "domain not found")
-		return
+		return nil, false
 	}
 	if err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "load domain")
-		return
+		return nil, false
 	}
 	v, err := s.domains.GetVerification(r.Context(), tx, p.TenantID, id, vid)
 	if errors.Is(err, domain.ErrNotFound) {
 		httpx.Problem(w, r, http.StatusNotFound, "not found", "verification not found")
-		return
+		return nil, false
 	}
 	if err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "load verification")
-		return
+		return nil, false
 	}
 	if v.Status != domain.VerificationPending {
 		httpx.Problem(w, r, http.StatusConflict, "conflict",
 			"verification is not pending (status '"+string(v.Status)+"')")
-		return
+		return nil, false
 	}
 
 	// SSRF/port-scan safety: the lookup host is always the stored verification
@@ -564,7 +577,7 @@ func (s *Server) checkDomainVerification(w http.ResponseWriter, r *http.Request)
 
 	if _, err := s.domains.MarkVerificationResult(r.Context(), tx, p.TenantID, id, vid, result); err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "record verification result")
-		return
+		return nil, false
 	}
 
 	promoted := false
@@ -572,33 +585,37 @@ func (s *Server) checkDomainVerification(w http.ResponseWriter, r *http.Request)
 		if !d.CanMarkVerified() {
 			httpx.Problem(w, r, http.StatusConflict, "conflict",
 				"domain is not pending_verification (status '"+string(d.Status)+"')")
-			return
+			return nil, false
 		}
 		if _, err := s.domains.SetStatus(r.Context(), tx, p.TenantID, id, domain.StatusVerified); err != nil {
 			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "promote domain")
-			return
+			return nil, false
 		}
 		promoted = true
 	}
 
+	meta := map[string]any{"domain_id": id.String(), "result": string(result), "promoted": promoted}
+	for k, v := range extraMeta {
+		meta[k] = v
+	}
 	if err := audit.Write(r.Context(), tx, audit.Entry{
 		TenantID: p.TenantID, ActorID: p.UserID, ActorEmail: p.Email,
 		Action: "domain.verification.check", TargetType: "domain_verification", TargetID: vid.String(),
-		Metadata: map[string]any{"domain_id": id.String(), "result": string(result), "promoted": promoted},
+		Metadata: meta,
 	}); err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "audit write")
-		return
+		return nil, false
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "commit")
-		return
+		return nil, false
 	}
 
 	resp := map[string]any{"verified": result == domain.VerificationVerified, "txt_records": records}
 	if lookupErr != nil {
 		resp["lookup_error"] = lookupErr.Error()
 	}
-	httpx.JSON(w, http.StatusOK, resp)
+	return resp, true
 }
 
 // --- assignments ----------------------------------------------------------
