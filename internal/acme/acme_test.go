@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -465,78 +464,5 @@ func TestStaticLoadsAndFailsClosed(t *testing.T) {
 	}
 	if _, err := s.Certificate(context.Background(), "absent.example.com"); err == nil {
 		t.Fatalf("static load of a missing host must fail")
-	}
-}
-
-func TestCloudflareSetAndClearTXT(t *testing.T) {
-	var mu sync.Mutex
-	var authHeader, createBody, deletedID string
-	created := false
-	mux := http.NewServeMux()
-	mux.HandleFunc("/zones", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		authHeader = r.Header.Get("Authorization")
-		mu.Unlock()
-		if r.URL.Query().Get("name") != "example.com" {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"zone1","name":"example.com"}]}`))
-	})
-	mux.HandleFunc("/zones/zone1/dns_records", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			mu.Lock()
-			c := created
-			mu.Unlock()
-			if !c {
-				_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
-			} else {
-				_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"rec1","type":"TXT","name":"_acme-challenge.login.example.com","content":"challenge-value"}]}`))
-			}
-		case http.MethodPost:
-			b, _ := io.ReadAll(r.Body)
-			mu.Lock()
-			createBody = string(b)
-			created = true
-			mu.Unlock()
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"rec1"}}`))
-		}
-	})
-	mux.HandleFunc("/zones/zone1/dns_records/rec1", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		deletedID = r.URL.Path
-		mu.Unlock()
-		_, _ = w.Write([]byte(`{"success":true,"result":{"id":"rec1"}}`))
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	cf := &Cloudflare{Token: "test-token", BaseURL: srv.URL}
-	ctx := context.Background()
-	name := "_acme-challenge.login.example.com"
-	if err := cf.SetTXT(ctx, name, "challenge-value"); err != nil {
-		t.Fatalf("SetTXT: %v", err)
-	}
-	mu.Lock()
-	auth, body := authHeader, createBody
-	mu.Unlock()
-	if auth != "Bearer test-token" {
-		t.Fatalf("Authorization = %q, want bearer token", auth)
-	}
-	if !strings.Contains(body, `"type":"TXT"`) ||
-		!strings.Contains(body, `"content":"challenge-value"`) {
-		t.Fatalf("create body = %s, want TXT record with the challenge content", body)
-	}
-	if err := cf.ClearTXT(ctx, name, "challenge-value"); err != nil {
-		t.Fatalf("ClearTXT: %v", err)
-	}
-	mu.Lock()
-	deleted := deletedID
-	mu.Unlock()
-	if !strings.HasSuffix(deleted, "/dns_records/rec1") {
-		t.Fatalf("delete path = %q, want the record id", deleted)
 	}
 }

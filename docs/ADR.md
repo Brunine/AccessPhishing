@@ -394,3 +394,81 @@ leaves a tenant that exists but cannot authenticate anyone.
   deployment's TLS story (deploy/README.md).
 - **−** Seed reruns mint an extra key per run (upsert semantics); the operator
   revokes the surplus via the API.
+
+## ADR-0006 — DNS automation is bring-your-own-credential with a platform fallback (M13c)
+
+**Status:** Accepted — 2026-12-02. Implemented (`internal/dns`, migration 0024,
+the `/dns-credentials` endpoints, the two record-automation endpoints, and
+per-host ACME resolution).
+
+### Context
+
+Before M13c every DNS step was manual: the operator copied the
+`_phishforge.<domain>` verification TXT into their provider's dashboard, waited
+for propagation, ran the check, and hand-placed the A record pointing a
+hostname at the public proxy front. ACME DNS-01 (ADR-0004) could only run on
+the platform-level Cloudflare token, which conflates the operator's zones for
+platform-owned domains with the tenant's zones for engagement domains. A
+multi-tenant platform can neither ask tenants to hand over API tokens through
+a support ticket nor issue certificates for tenant domains it cannot place
+`_acme-challenge` records on. The gap: import → verify → point at the proxy →
+certificate was four manual steps per domain.
+
+### Decision
+
+1. **Tenants bring their own provider credentials.** `PUT
+   /tenants/{id}/dns-credentials` (admin) stores the provider API token as a
+   per-tenant AES-GCM envelope — the same cipher and key discipline as every
+   other tenant secret. One active credential per (tenant, provider);
+   re-saving replaces the secret. The ciphertext never leaves the persistence
+   layer: responses, lists, and audit entries carry metadata only, and the
+   plaintext token is audited nowhere.
+
+2. **Resolution is tenant-first with an operator-controlled platform
+   fallback.** `dns.Service.ForTenant` uses the tenant's active credential
+   (decrypted with the tenant's key), then the platform credential from the
+   environment (`CLOUDFLARE_API_TOKEN`); with neither it fails closed (409).
+   The resolved source (`tenant` / `platform`) is recorded in audit metadata
+   so every automated record mutation is attributable.
+
+3. **Automation covers records, never registrar operations.** The platform
+   places only the records it needs to function: the
+   `_phishforge.<domain>` ownership TXT (the automated verification endpoint
+   mints the verification, places the TXT through the provider, and
+   immediately runs the standard check), the A record pointing a verified
+   hostname at the proxy front, and `_acme-challenge` TXT records through the
+   ACME issuer. It never transfers domains, changes nameservers, or touches
+   unrelated records. `EnsureA` refuses to overwrite an existing A record
+   pointing at a different address (`ErrARecordConflict` → 409): repointing
+   live DNS is a destructive act that stays a manual operator decision.
+
+4. **Per-host ACME resolution with tenant isolation.** The proxy front's
+   cert source resolves each exposed hostname through the domain inventory
+   (tenant-scoped), builds a lazy per-tenant ACME issuer under
+   `CertDir/<tenantID>/`, and falls back to the platform issuer only where no
+   tenant credential exists. A tenant credential can never issue certificates
+   for another tenant's hostname, and a hostname matching several tenants'
+   inventory entries fails closed rather than picking one.
+
+5. **Fail closed everywhere.** No credential → 409 before any state changes;
+   provider API errors → 502 with the verification row left pending
+   (retryable — the next call expires it and mints a fresh token); zone not
+   covered by the account → 409; hostname outside the imported domain → 400;
+   front IP unconfigured → 400.
+
+### Consequences
+
+- **+** The full domain onboarding path — import, verify, point at the proxy,
+  obtain a certificate — runs end-to-end per tenant without the operator
+  touching a provider dashboard.
+- **+** Single-operator deployments keep working unchanged: the platform
+  fallback is optional configuration, not a new requirement.
+- **−** Tenant provider tokens are high-value secrets at rest. The AES-GCM
+  envelope mitigates database-dump exposure, but a compromised application
+  server still observes decrypted tokens in memory (accepted — the same trust
+  boundary as SMTP/Graph credentials).
+- **−** Cloudflare is the only implemented provider; the `dns.Factory` seam
+  makes further providers additive rather than a redesign.
+- **−** DNS-01 still requires the zone to live on the credential's account;
+  mismatched accounts surface as 409 zone-coverage failures, never as silent
+  non-verification.

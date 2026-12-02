@@ -83,6 +83,10 @@ type Config struct {
 	ACMEDNSProvider    string
 	CloudflareAPIToken string
 	ACMEContact        []string
+	// AITMFrontIP is the public IPv4 the M13c DNS automation points proxy-front
+	// A records at (POST /domains/{id}/dns/proxy-record). Empty keeps that
+	// endpoint fail-closed (400).
+	AITMFrontIP string
 
 	// M5 AiTM proxy: the TCP port range the in-process reverse proxies bind,
 	// one listener per running campaign. AITMPROXY_PORT_RANGE is "min-max".
@@ -203,6 +207,7 @@ func Load() (Config, error) {
 	c.ACMEDNSProvider = getenv("ACME_DNS_PROVIDER", "cloudflare")
 	c.CloudflareAPIToken = os.Getenv("CLOUDFLARE_API_TOKEN")
 	c.ACMEContact = getenvList("ACME_CONTACT")
+	c.AITMFrontIP = strings.TrimSpace(os.Getenv("AITMPROXY_FRONT_IP"))
 	if c.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("config: DATABASE_URL is required")
 	}

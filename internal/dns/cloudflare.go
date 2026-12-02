@@ -1,17 +1,23 @@
-package acme
+package dns
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 )
 
-// Cloudflare implements DNSProvider against the Cloudflare API v4 with an API
+// ErrARecordConflict reports that EnsureA refused to touch a live A record
+// pointing somewhere else (repointing live DNS is never automatic).
+var ErrARecordConflict = errors.New("cloudflare: A record conflict")
+
+// Cloudflare implements Provider against the Cloudflare API v4 with an API
 // token (Bearer auth). Plain net/http — no SDK dependency. The zone is looked
 // up by walking the record name's parent suffixes from most specific to least
 // (e.g. login.acme.com, then acme.com); the first existing zone wins.
@@ -20,6 +26,11 @@ import (
 // left alone; multiple TXT records at one name are legal and untouched).
 // ClearTXT deletes only records whose content matches exactly, so concurrent
 // issuances for the same name never erase each other's challenge records.
+// EnsureA is create-or-idempotent and REFUSES to overwrite existing A records
+// with a different address (see Provider.EnsureA).
+//
+// Cloudflare also satisfies acme.DNSProvider (SetTXT/ClearTXT), so the same
+// object drives DNS-01 certificate issuance.
 type Cloudflare struct {
 	// Token is a Cloudflare API token with Zone:Read + DNS:Edit on the
 	// relevant zones. Required.
@@ -29,15 +40,6 @@ type Cloudflare struct {
 	BaseURL string
 	// HTTP is the HTTP client; nil defaults to a 15s-timeout client.
 	HTTP *http.Client
-}
-
-// DNSProvider manages the DNS-01 challenge TXT records for a hostname.
-type DNSProvider interface {
-	// SetTXT creates or updates the TXT record name with value.
-	SetTXT(ctx context.Context, name, value string) error
-	// ClearTXT removes the TXT record name with value (best-effort in
-	// callers).
-	ClearTXT(ctx context.Context, name, value string) error
 }
 
 type cfEnvelope struct {
@@ -114,27 +116,54 @@ func (c *Cloudflare) do(ctx context.Context, method, path string, body io.Reader
 	return nil
 }
 
-// zoneID resolves the Cloudflare zone covering name (a record FQDN such as
-// "_acme-challenge.login.acme.com"). The _acme-challenge label is stripped and
-// the remaining host's parent suffixes are probed most-specific first.
-func (c *Cloudflare) zoneID(ctx context.Context, name string) (string, error) {
-	base := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(name), "."), "_acme-challenge.")
-	parts := strings.Split(base, ".")
+// zoneForHost resolves the Cloudflare zone covering host (a plain hostname
+// such as "login.example.com" or "example.com") by probing the hostname's
+// parent suffixes most-specific first. Returns found=false when the account
+// manages no covering zone.
+func (c *Cloudflare) zoneForHost(ctx context.Context, host string) (string, bool, error) {
+	parts := strings.Split(strings.TrimSuffix(strings.ToLower(host), "."), ".")
+	if len(parts) < 2 {
+		return "", false, fmt.Errorf("cloudflare: %q is not a valid zoneable hostname", host)
+	}
 	for i := 0; i < len(parts)-1; i++ {
 		candidate := strings.Join(parts[i:], ".")
 		var zones []cfZone
 		if err := c.do(ctx, http.MethodGet,
 			"/zones?name="+url.QueryEscape(candidate), nil, &zones); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if len(zones) > 0 {
-			return zones[0].ID, nil
+			return zones[0].ID, true, nil
 		}
 	}
-	return "", fmt.Errorf("cloudflare: no zone found for %s (token lacks Zone:Read, or the zone is not on this account)", name)
+	return "", false, nil
 }
 
-// SetTXT implements DNSProvider.
+// ZoneExists implements Provider: does the account manage the zone covering name?
+func (c *Cloudflare) ZoneExists(ctx context.Context, name string) (bool, error) {
+	_, found, err := c.zoneForHost(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
+// zoneID resolves the Cloudflare zone covering name (a record FQDN such as
+// "_acme-challenge.login.acme.com"). The _acme-challenge label is stripped and
+// the remaining host's parent suffixes are probed most-specific first.
+func (c *Cloudflare) zoneID(ctx context.Context, name string) (string, error) {
+	base := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(name), "."), "_acme-challenge.")
+	zone, found, err := c.zoneForHost(ctx, base)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("cloudflare: no zone found for %s (token lacks Zone:Read, or the zone is not on this account)", name)
+	}
+	return zone, nil
+}
+
+// SetTXT implements Provider.
 func (c *Cloudflare) SetTXT(ctx context.Context, name, value string) error {
 	zone, err := c.zoneID(ctx, name)
 	if err != nil {
@@ -156,7 +185,7 @@ func (c *Cloudflare) SetTXT(ctx context.Context, name, value string) error {
 		strings.NewReader(body), &created)
 }
 
-// ClearTXT implements DNSProvider.
+// ClearTXT implements Provider.
 func (c *Cloudflare) ClearTXT(ctx context.Context, name, value string) error {
 	zone, err := c.zoneID(ctx, name)
 	if err != nil {
@@ -178,4 +207,35 @@ func (c *Cloudflare) ClearTXT(ctx context.Context, name, value string) error {
 		}
 	}
 	return firstErr
+}
+
+// EnsureA implements Provider. The record is created pointing at ip when no A
+// record exists at name; an identical existing record is a no-op; existing A
+// records with a different address abort with an error and no mutation.
+func (c *Cloudflare) EnsureA(ctx context.Context, name, ip string) error {
+	addr := net.ParseIP(ip)
+	if addr == nil || addr.To4() == nil {
+		return fmt.Errorf("cloudflare: EnsureA needs a literal IPv4 address, got %q", ip)
+	}
+	zone, err := c.zoneID(ctx, name)
+	if err != nil {
+		return err
+	}
+	var existing []cfRecord
+	if err := c.do(ctx, http.MethodGet,
+		"/zones/"+zone+"/dns_records?type=A&name="+url.QueryEscape(name), nil, &existing); err != nil {
+		return err
+	}
+	for _, r := range existing {
+		if r.Content == ip {
+			return nil // already pointing at the front — idempotent
+		}
+	}
+	if len(existing) > 0 {
+		return fmt.Errorf("cloudflare: %s already has an A record pointing at %s; refusing to overwrite it (delete or repoint it explicitly first): %w", name, existing[0].Content, ErrARecordConflict)
+	}
+	body := fmt.Sprintf(`{"type":"A","name":%q,"content":%q,"ttl":120,"proxied":false}`, name, ip)
+	var created cfRecord
+	return c.do(ctx, http.MethodPost, "/zones/"+zone+"/dns_records",
+		strings.NewReader(body), &created)
 }
