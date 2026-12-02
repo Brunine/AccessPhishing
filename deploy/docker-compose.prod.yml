@@ -10,6 +10,8 @@
 # First boot and every upgrade: the migrate service runs golang-migrate over
 # migrations/ BEFORE api/worker start (service_completed_successfully), so
 # `docker compose up -d` after a git pull is the whole upgrade story.
+# Optional one-shot first-tenant bootstrap (M13b): see the bootstrap service
+# below and deploy/README.md "First boot".
 name: phishforge-prod
 
 services:
@@ -118,6 +120,44 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
     # No HTTP listener; liveness = process + DB/Redis reconnects.
+
+  # One-shot first-tenant bootstrap (M13b, ADR-0005) — NOT started by plain
+  # up/down; run it explicitly once after first boot:
+  #   docker compose --profile bootstrap run --rm bootstrap
+  # Values come from PF_BOOTSTRAP_* (see .env.prod.example). Tenant/user rows
+  # are idempotent (ON CONFLICT DO NOTHING); each run mints one additional
+  # API key — revoke the surplus via the API.
+  bootstrap:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$PF_BOOTSTRAP_SLUG" ] || [ -z "$PF_BOOTSTRAP_EMAIL" ]; then
+          echo "bootstrap: set PF_BOOTSTRAP_SLUG and PF_BOOTSTRAP_EMAIL in .env" >&2
+          exit 2
+        fi
+        exec /usr/local/bin/seed \
+          -tenant "$PF_BOOTSTRAP_TENANT" \
+          -slug "$PF_BOOTSTRAP_SLUG" \
+          -email "$PF_BOOTSTRAP_EMAIL" \
+          -key-name "$PF_BOOTSTRAP_KEY_NAME" \
+          -role "$PF_BOOTSTRAP_ROLE"
+    environment:
+      DATABASE_URL: postgres://phishforge:${PF_DB_PASSWORD:?set PF_DB_PASSWORD in .env}@postgres:5432/phishforge?sslmode=disable
+      PF_BOOTSTRAP_TENANT: ${PF_BOOTSTRAP_TENANT:-PhishForge}
+      PF_BOOTSTRAP_SLUG: ${PF_BOOTSTRAP_SLUG:-}
+      PF_BOOTSTRAP_EMAIL: ${PF_BOOTSTRAP_EMAIL:-}
+      PF_BOOTSTRAP_KEY_NAME: ${PF_BOOTSTRAP_KEY_NAME:-bootstrap}
+      PF_BOOTSTRAP_ROLE: ${PF_BOOTSTRAP_ROLE:-admin}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+    profiles: ["bootstrap"]
 
   osint:
     build:

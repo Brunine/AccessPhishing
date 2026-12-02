@@ -27,6 +27,7 @@ application services.
 | osint      | `services/osint-py/Dockerfile`| uvicorn :8099, token-authenticated, internal only        |
 | web        | `web/Dockerfile`              | Vite build (tsc included) served by Caddy, internal only |
 | caddy      | `caddy:2-alpine`              | edge TLS; mounts `deploy/caddy/Caddyfile`                |
+| bootstrap  | same image, `/usr/local/bin/seed`   | one-shot first-tenant bootstrap; `--profile bootstrap` only |
 
 ## Quick start
 
@@ -43,6 +44,25 @@ docker compose -f deploy/docker-compose.prod.yml logs -f api
 `service_completed_successfully` dependency), so first boot and every
 upgrade apply the schema the same way. Check it landed:
 `docker compose -f deploy/docker-compose.prod.yml run --rm migrate -path /migrations -database "<dsn>" up` → "no change".
+
+## First boot (bootstrap the first tenant)
+
+With an empty database no principal exists, so no API call can create the
+first tenant (ADR-0005). The stack ships a one-shot bootstrap service for
+exactly that step:
+
+```sh
+# set PF_BOOTSTRAP_SLUG and PF_BOOTSTRAP_EMAIL in .env first
+docker compose -f deploy/docker-compose.prod.yml --env-file .env --profile bootstrap run --rm bootstrap
+```
+
+It provisions the first tenant, its admin user, and the admin's first API
+key directly against the database and prints the `pf_...` token once — copy
+it immediately, it is never shown again. Reruns are safe for the tenant/user
+rows but mint one additional API key per run; revoke the surplus via the API.
+Every later tenant is provisioned through the API instead: `POST
+/api/v1/tenants` with an optional `bootstrap` block creates the tenant, its
+initial admin user and the first API key in ONE transaction (OpenAPI 0.22.0).
 
 ## TLS & hostnames
 
@@ -90,10 +110,10 @@ back up the key material separately and never commit it.
 - Single-host, single-replica: the in-process AiTM proxy manager and the
   engine supervisor assume one `api` instance. Multi-node/multi-replica is
   later M13 work.
-- No per-tenant provisioning automation, DNS automation, or quota enforcement
-  yet — next M13 phases.
+- DNS automation and quota enforcement are still open
+  M13 phases (per-tenant provisioning landed in M13b).
 - Engine start/stop needs `ENGINE_BINARY_PATH` pointing at a binary inside
   the container (mount one); without it the endpoints return 503 as designed.
-- No built-in first-tenant bootstrap: create the initial tenant/user/API key
-  with `cmd/devtools/seed` against the database (or via the API once an
-  operator account exists) — automated provisioning is M13b scope.
+- First-tenant bootstrap is an explicit opt-in step (see "First boot" below;
+  the one-shot `bootstrap` compose service wraps `cmd/devtools/seed`), and
+  later tenants are provisioned through the atomic `POST /tenants` API.

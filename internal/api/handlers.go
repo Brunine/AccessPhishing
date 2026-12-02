@@ -5,24 +5,37 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"phishforge/internal/apikey"
 	"phishforge/internal/audit"
 	"phishforge/internal/auth"
 	"phishforge/internal/campaign"
 	"phishforge/internal/httpx"
 	"phishforge/internal/tenant"
+	"phishforge/internal/user"
 )
 
 // --- tenants (admin, platform-level) -------------------------------------
 
+// createTenant creates a tenant (admin, platform-level). M13b: an optional
+// `bootstrap` block atomically provisions the tenant's initial admin user and
+// its first API key in the SAME transaction — one call yields a fully usable
+// tenant and the plaintext token is returned exactly once. Any failure rolls
+// back the whole provisioning (no half-provisioned tenants ever exist).
 func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name string `json:"name"`
-		Slug string `json:"slug"`
+		Name      string `json:"name"`
+		Slug      string `json:"slug"`
+		Bootstrap *struct {
+			Email   string `json:"email"`
+			Role    string `json:"role"`
+			KeyName string `json:"key_name"`
+		} `json:"bootstrap"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -30,6 +43,23 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 	if in.Name == "" || in.Slug == "" {
 		httpx.Problem(w, r, http.StatusBadRequest, "invalid request", "name and slug are required")
 		return
+	}
+	if in.Bootstrap != nil {
+		in.Bootstrap.Email = strings.TrimSpace(in.Bootstrap.Email)
+		if in.Bootstrap.Email == "" || !strings.Contains(in.Bootstrap.Email, "@") {
+			httpx.Problem(w, r, http.StatusBadRequest, "invalid request", "bootstrap.email must be a valid email")
+			return
+		}
+		if in.Bootstrap.Role == "" {
+			in.Bootstrap.Role = "admin"
+		}
+		if !user.ValidRole(in.Bootstrap.Role) {
+			httpx.Problem(w, r, http.StatusBadRequest, "invalid request", "bootstrap.role must be one of admin, operator, viewer")
+			return
+		}
+		if in.Bootstrap.KeyName == "" {
+			in.Bootstrap.KeyName = "bootstrap"
+		}
 	}
 	p, _ := auth.FromContext(r.Context())
 
@@ -52,16 +82,54 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 	if err := audit.Write(r.Context(), tx, audit.Entry{
 		TenantID: p.TenantID, ActorID: p.UserID, ActorEmail: p.Email,
 		Action: "tenant.create", TargetType: "tenant", TargetID: t.ID.String(),
-		Metadata: map[string]any{"name": t.Name, "slug": t.Slug},
+		Metadata: map[string]any{"name": t.Name, "slug": t.Slug, "bootstrap": in.Bootstrap != nil},
 	}); err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "audit write")
 		return
 	}
+
+	var boot *tenantBootstrapResult
+	if in.Bootstrap != nil {
+		u, err := s.users.Create(r.Context(), tx, t.ID, in.Bootstrap.Email, in.Bootstrap.Role)
+		if err != nil {
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "bootstrap user")
+			return
+		}
+		if err := audit.Write(r.Context(), tx, audit.Entry{
+			TenantID: t.ID, ActorID: u.ID, ActorEmail: u.Email,
+			Action: "user.create", TargetType: "user", TargetID: u.ID.String(),
+			Metadata: map[string]any{"email": u.Email, "role": u.Role, "provisioned_by": p.UserID.String()},
+		}); err != nil {
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "audit write")
+			return
+		}
+		token, k, err := apikey.CreateInTx(r.Context(), tx, t.ID, u.ID, in.Bootstrap.KeyName)
+		if err != nil {
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "bootstrap api key")
+			return
+		}
+		boot = &tenantBootstrapResult{User: u, APIKeyID: k.ID, Token: token}
+	}
+
 	if err := tx.Commit(r.Context()); err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "commit")
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, t)
+	resp := struct {
+		tenant.Tenant
+		Bootstrap *tenantBootstrapResult `json:"bootstrap,omitempty"`
+	}{Tenant: t, Bootstrap: boot}
+	httpx.JSON(w, http.StatusCreated, resp)
+}
+
+// tenantBootstrapResult is the one-time provisioning payload: the bootstrap
+// admin user, the id of its first API key, and the plaintext token — shown
+// exactly once, never stored (only the bcrypt hash is persisted) and never
+// written to the audit log.
+type tenantBootstrapResult struct {
+	User     user.User `json:"user"`
+	APIKeyID uuid.UUID `json:"api_key_id"`
+	Token    string    `json:"token"`
 }
 
 func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
