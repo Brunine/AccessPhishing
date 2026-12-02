@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"phishforge/internal/aitmproxy"
 	"phishforge/internal/audit"
 	"phishforge/internal/auth"
 	"phishforge/internal/campaign"
+	"phishforge/internal/domain"
 	"phishforge/internal/events"
 	"phishforge/internal/httpx"
 	"phishforge/internal/profiles"
@@ -47,6 +51,12 @@ func (s *Server) Capture(ctx context.Context, kind, token string, payload, prove
 // Fail closed: the campaign must be bound to an authorized engagement and to a
 // runtime-supported profile (mirroring the launch gate — 403/409 engagement,
 // 409 missing profile, 409/501 unsupported auth/MFA method).
+//
+// Optional body (M12 Phase F): {"expose_host": "..."} additionally serves the
+// proxy through the shared public HTTPS front. The hostname must normalize
+// (SNI-safe, no wildcard/IP) AND be (or be a subdomain of) a tenant-owned
+// verified/authorized/active inventory domain; a certificate or front-bind
+// failure rolls the whole start back — nothing is left running (ADR-0004).
 func (s *Server) startCampaignProxy(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.FromContext(r.Context())
 	id, ok := parseID(w, r)
@@ -56,6 +66,26 @@ func (s *Server) startCampaignProxy(w http.ResponseWriter, r *http.Request) {
 	if s.aitm == nil {
 		httpx.Problem(w, r, http.StatusServiceUnavailable, "unavailable", "AiTM proxy runtime is not configured")
 		return
+	}
+
+	// Optional exposure request. An absent body keeps the classic
+	// localhost-only start.
+	var req struct {
+		ExposeHost string `json:"expose_host"`
+	}
+	if r.ContentLength > 0 {
+		if !decode(w, r, &req) {
+			return
+		}
+	}
+	exposeHost := ""
+	if h := strings.TrimSpace(req.ExposeHost); h != "" {
+		host, err := aitmproxy.NormalizeHostname(h)
+		if err != nil {
+			httpx.Problem(w, r, http.StatusBadRequest, "bad request", "invalid expose_host: "+err.Error())
+			return
+		}
+		exposeHost = host
 	}
 
 	camp, err := s.campaigns.GetByID(r.Context(), s.pool, p.TenantID, id)
@@ -73,6 +103,27 @@ func (s *Server) startCampaignProxy(w http.ResponseWriter, r *http.Request) {
 	// terminated). Checked before resolving the profile.
 	if !s.checkEngagementGate(w, r, s.pool, p.TenantID, camp) {
 		return
+	}
+
+	// Public-exposure gate (M12 Phase F): a hostname may only be served when
+	// the front is configured AND the name is (or is a subdomain of) a
+	// tenant-owned inventory domain whose status permits use. Fail closed:
+	// anything else is refused before a listener exists.
+	if exposeHost != "" {
+		if s.aitmFront == nil {
+			httpx.Problem(w, r, http.StatusBadRequest, "bad request", "public HTTPS front is not configured")
+			return
+		}
+		allowed, err := s.exposeHostAllowed(r.Context(), p.TenantID, exposeHost)
+		if err != nil {
+			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "check exposure hostname")
+			return
+		}
+		if !allowed {
+			httpx.Problem(w, r, http.StatusBadRequest, "bad request",
+				"expose_host is not a verified domain in this tenant's inventory: "+exposeHost)
+			return
+		}
 	}
 
 	profileID, err := s.campaigns.AppProfileBindingByID(r.Context(), s.pool, p.TenantID, id)
@@ -142,7 +193,7 @@ func (s *Server) startCampaignProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state, err := s.aitm.Start(id.String(), inst)
+	state, err := s.aitm.StartWithOptions(r.Context(), id.String(), inst, aitmproxy.StartOptions{ExposeHost: exposeHost})
 	switch {
 	case errors.Is(err, aitmproxy.ErrAlreadyRunning):
 		inst.Cleanup()
@@ -152,16 +203,33 @@ func (s *Server) startCampaignProxy(w http.ResponseWriter, r *http.Request) {
 		inst.Cleanup()
 		httpx.Problem(w, r, http.StatusServiceUnavailable, "unavailable", "no free proxy port in the configured range")
 		return
+	case errors.Is(err, aitmproxy.ErrFrontDisabled):
+		inst.Cleanup()
+		httpx.Problem(w, r, http.StatusBadRequest, "bad request", "public HTTPS front is not configured")
+		return
+	case errors.Is(err, aitmproxy.ErrExposeCert):
+		inst.Cleanup()
+		httpx.Problem(w, r, http.StatusBadGateway, "bad gateway", err.Error())
+		return
+	case errors.Is(err, aitmproxy.ErrFrontBind):
+		inst.Cleanup()
+		httpx.Problem(w, r, http.StatusServiceUnavailable, "unavailable", "public HTTPS front failed to bind: "+err.Error())
+		return
 	case err != nil:
 		inst.Cleanup()
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "start proxy")
 		return
 	}
 
+	meta := map[string]any{"profile_id": profileID.String(), "port": state.Port, "upstream": state.Upstream, "clone_snapshot_hash": state.CloneSnapshotHash}
+	if state.ExposedHost != "" {
+		meta["exposed_host"] = state.ExposedHost
+		meta["front_addr"] = state.FrontAddr
+	}
 	if err := audit.Write(r.Context(), s.pool, audit.Entry{
 		TenantID: p.TenantID, ActorID: p.UserID, ActorEmail: p.Email,
 		Action: "campaign.proxy.start", TargetType: "campaign", TargetID: id.String(),
-		Metadata: map[string]any{"profile_id": profileID.String(), "port": state.Port, "upstream": state.Upstream, "clone_snapshot_hash": state.CloneSnapshotHash},
+		Metadata: meta,
 	}); err != nil {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "audit write")
 		return
@@ -231,4 +299,30 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	state, _ := s.aitm.Status(id.String())
 	httpx.JSON(w, http.StatusOK, state)
+}
+
+// exposeHostAllowed reports whether host may be publicly exposed: it must be
+// (or be a subdomain of) a domain in the tenant's inventory whose status
+// permits use (verified/authorized/active). The walk strips leading labels so
+// login.acme.com matches an authorized acme.com entry; the first EXISTING
+// entry decides — an unusable status fails closed even when a parent would be
+// usable. Any other lookup error aborts (fail closed).
+func (s *Server) exposeHostAllowed(ctx context.Context, tenantID uuid.UUID, host string) (bool, error) {
+	labels := strings.Split(host, ".")
+	for i := range labels {
+		name := strings.Join(labels[i:], ".")
+		d, err := s.domains.GetByName(ctx, s.pool, tenantID, name)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		switch d.Status {
+		case domain.StatusVerified, domain.StatusAuthorized, domain.StatusActive:
+			return true, nil
+		}
+		return false, nil
+	}
+	return false, nil
 }

@@ -70,6 +70,20 @@ type Config struct {
 	VaultPurgeInterval time.Duration
 	VaultPurgeDisabled bool
 
+	// M12 Phase F: the shared public HTTPS front for the AiTM proxies — ONE
+	// SNI-routed TLS listener (AITMPROXY_FRONT_ADDR) relaying into the private
+	// per-campaign listeners (ADR-0004). Certificates come from Static (per-host
+	// PEM files under AITMPROXY_CERT_DIR) or, when ACME_DIRECTORY_URL is set,
+	// the DNS-01 ACME Issuer (requires ACME_DNS_PROVIDER=cloudflare and
+	// CLOUDFLARE_API_TOKEN — startup fails closed without the token).
+	AITMFrontEnabled   bool
+	AITMFrontAddr      string
+	AITMCertDir        string
+	ACMEDirectoryURL   string
+	ACMEDNSProvider    string
+	CloudflareAPIToken string
+	ACMEContact        []string
+
 	// M5 AiTM proxy: the TCP port range the in-process reverse proxies bind,
 	// one listener per running campaign. AITMPROXY_PORT_RANGE is "min-max".
 	AITMProxyPortMin int
@@ -182,6 +196,13 @@ func Load() (Config, error) {
 	c.AITMProxyPortMin, c.AITMProxyPortMax = parsePortRange(getenv("AITMPROXY_PORT_RANGE", "9100-9199"))
 	c.AITMProxyCloneDir = getenv("AITMPROXY_CLONE_DIR", "data/aitm-clones")
 	c.AITMProxyCloneTimeout = getenvDuration("AITMPROXY_CLONE_TIMEOUT", 15*time.Second)
+	c.AITMFrontEnabled = getenv("AITMPROXY_FRONT_ENABLED", "false") == "true"
+	c.AITMFrontAddr = getenv("AITMPROXY_FRONT_ADDR", ":443")
+	c.AITMCertDir = getenv("AITMPROXY_CERT_DIR", "data/aitm-certs")
+	c.ACMEDirectoryURL = os.Getenv("ACME_DIRECTORY_URL")
+	c.ACMEDNSProvider = getenv("ACME_DNS_PROVIDER", "cloudflare")
+	c.CloudflareAPIToken = os.Getenv("CLOUDFLARE_API_TOKEN")
+	c.ACMEContact = getenvList("ACME_CONTACT")
 	if c.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("config: DATABASE_URL is required")
 	}
@@ -228,6 +249,25 @@ func getenvDuration(key string, def time.Duration) time.Duration {
 		return d
 	}
 	return def
+}
+
+// getenvList parses a comma-separated list (trimmed, empty items dropped).
+func getenvList(key string) []string {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func getenv(key, def string) string {

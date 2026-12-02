@@ -261,3 +261,73 @@ sanitization) payload into the capture vault. Values exist only in process
   misrepresented as full capture.
 - **−** Vault growth is unbounded until the purge phase ships; retention
   (`auto_purge` + retention days) is already the documented control.
+
+## ADR-0004 — Public HTTPS exposure is a shared SNI front with inventory-gated hostnames (M12)
+
+**Status:** Accepted — 2026-12-02. Implemented (proxy listeners gain an
+opt-in public TLS front; ACME DNS-01 ships with static PEM as the manual
+fallback).
+
+### Context
+
+M5 Phase 1 deliberately bound every AiTM proxy to `127.0.0.1` ("never public"
+in `manager.go`). That was correct as a default — a reverse proxy holding
+credential-capture logic must never bind a public interface by accident — but
+Evilginx-parity requires the victim's browser to reach the phishing host over
+HTTPS with a valid certificate for the phishlet hostname. Exposing one
+listener per campaign (DoS-able, certificate spaghetti, N open ports) is the
+wrong shape; exposing the campaign listeners themselves is unsafe.
+
+### Decision
+
+1. **One shared TLS front, never the campaign listeners.** A single
+   SNI-routed HTTPS listener (`internal/aitmproxy/tlsfront.go`, enabled only
+   with `AITMPROXY_FRONT_ENABLED`) terminates TLS per hostname and relays the
+   decrypted stream into the campaign's private localhost listener. The
+   per-campaign listeners stay `127.0.0.1`-bound unconditionally. An SNI name
+   without a live route aborts the handshake — no route leaks existence.
+
+2. **Certificates are explicit, per-host, and fail closed.** A `CertSource`
+   serves one certificate per hostname: `acme.Issuer` (RFC 8555 DNS-01 via
+   `golang.org/x/crypto/acme`, Cloudflare API token as the DNS provider,
+   per-host chain + persisted ACME account key/KID cached on disk under
+   `AITMPROXY_CERT_DIR`) or `acme.Static` (operator-provided
+   `<host>.crt/.key` pairs). Startup with the front enabled and no usable
+   source exits the process. Certificate acquisition happens during proxy
+   start (`Front.Add`): a failure rolls the whole start back — nothing runs.
+
+3. **Exposure is gated by the domain inventory, not by trust in the caller.**
+   `POST /campaigns/{id}/proxy/start` accepts an optional
+   `{"expose_host": "..."}`. The host must normalize (SNI-safe, no wildcard,
+   no bare IP) AND be the name of — or a subdomain of — a tenant-owned domain
+   whose status is `verified`/`authorized`/`active` (`exposeHostAllowed`,
+   first matching inventory entry decides). Anything else is a 400 before any
+   listener exists. Tenant scoping means one tenant can never expose a host
+   rooted in another tenant's authorized domain.
+
+4. **The audit trail carries the exposure.** `campaign.proxy.start` metadata
+   gains `exposed_host`/`front_addr` when the start requested exposure;
+   stop/shutdown drop the front routes (`RemoveCampaign`) with the rest of
+   the teardown. `expose` is not independently audited — it is part of the
+   audited start.
+
+5. **No migration, no OpenAPI version bump.** The front is runtime wiring:
+   the spec stays 0.21.0 within this unshipped milestone and documents the
+   optional `ProxyStartRequest` body plus the `exposed_host`/`front_addr`
+   status fields.
+
+### Consequences
+
+- **+** Evilginx-parity serving: victims hit a real HTTPS host with a valid
+  certificate; nothing about the campaign listeners widens.
+- **+** One listener, one certificate pipeline, N hostnames — operator cost
+  stays flat as campaigns grow.
+- **−** The API process now holds a public listener; deployments behind a
+  reverse proxy/CDN that terminate TLS themselves can keep the front
+  disabled (default) with zero behavior change.
+- **−** The engine-proxy capture path trusts the front's relayed Host header
+  only as far as the SNI route did (the front never rewrites requests); a
+  victim must use the exposed hostname for the campaign's `hosts` routing to
+  apply, which is the intended behavior.
+- **−** `Issuer` trusts the Cloudflare API for DNS-01; a token with Zone:Read
+  + DNS:Edit is required and its scope is the operator's responsibility.

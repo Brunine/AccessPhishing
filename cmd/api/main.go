@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"phishforge/internal/acme"
+	"phishforge/internal/aitmproxy"
 	"phishforge/internal/api"
 	"phishforge/internal/config"
 	"phishforge/internal/crypto"
@@ -86,6 +88,38 @@ func main() {
 		logger.Warn("OSINT_BASE_URL not set; /osint endpoints disabled")
 	}
 
+	// Shared public HTTPS front (M12 Phase F). The certificate source is
+	// explicit and fails closed at startup: ACME DNS-01 when ACME_DIRECTORY_URL
+	// is set (requires the Cloudflare DNS provider + token — no token exits the
+	// process), otherwise per-host static PEM files under AITMPROXY_CERT_DIR.
+	// Without either source the front stays disabled and exposure requests
+	// return 400 (fail closed in the handler).
+	var frontCerts aitmproxy.CertSource
+	if cfg.AITMFrontEnabled {
+		switch {
+		case cfg.ACMEDirectoryURL != "":
+			if cfg.ACMEDNSProvider != "cloudflare" || cfg.CloudflareAPIToken == "" {
+				logger.Error("ACME proxy certificates require ACME_DNS_PROVIDER=cloudflare and CLOUDFLARE_API_TOKEN")
+				os.Exit(1)
+			}
+			cf := &acme.Cloudflare{Token: cfg.CloudflareAPIToken}
+			frontCerts = acme.NewIssuer(cfg.ACMEDirectoryURL, cfg.AITMCertDir, cfg.ACMEContact, cf, logger)
+			logger.Info("aitm front enabled: ACME DNS-01 certificates",
+				"acme_directory", cfg.ACMEDirectoryURL, "cert_dir", cfg.AITMCertDir, "front_addr", cfg.AITMFrontAddr)
+		default:
+			if fi, err := os.Stat(cfg.AITMCertDir); err != nil || !fi.IsDir() {
+				logger.Error("AITMPROXY_FRONT_ENABLED requires a certificate source: ACME_DIRECTORY_URL, or per-host .crt/.key pairs under AITMPROXY_CERT_DIR (missing)",
+					"cert_dir", cfg.AITMCertDir)
+				os.Exit(1)
+			}
+			frontCerts = &acme.Static{Dir: cfg.AITMCertDir}
+			logger.Info("aitm front enabled: static certificates",
+				"cert_dir", cfg.AITMCertDir, "front_addr", cfg.AITMFrontAddr)
+		}
+	} else {
+		logger.Warn("AITMPROXY_FRONT_ENABLED not set; public HTTPS exposure disabled (proxies stay localhost-only)")
+	}
+
 	apiServer := api.NewServer(api.Deps{
 		Pool:                  pool,
 		BaseURL:               cfg.BaseURL,
@@ -101,6 +135,8 @@ func main() {
 		AITMProxyPortMax:      cfg.AITMProxyPortMax,
 		AITMProxyCloneDir:     cfg.AITMProxyCloneDir,
 		AITMProxyCloneTimeout: cfg.AITMProxyCloneTimeout,
+		AITMFront:             frontCerts,
+		AITMFrontAddr:         cfg.AITMFrontAddr,
 		TLSExpiringThreshold:  cfg.DomainTLSExpiringThreshold,
 	})
 	srv := &http.Server{
@@ -122,8 +158,12 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	// Tear down any live AiTM proxies before the API server itself.
+	// Tear down any live AiTM proxies (dropping their front routes with them)
+	// before the API server itself, then close the shared TLS front.
 	apiServer.AITMProxies().StopAll(shutdownCtx)
+	if front := apiServer.AITMFront(); front != nil {
+		_ = front.Close()
+	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown failed", "err", err)
 		os.Exit(1)

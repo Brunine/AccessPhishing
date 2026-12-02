@@ -18,7 +18,16 @@ info:
     status vault_error (the event was recorded but the encrypted vault write
     failed). The worker purge job hard-deletes vault rows older than the
     tenant's credential_retention_days / session_retention_days when auto_purge
-    is on. ACME/DNS-01 TLS on proxy listeners is deferred to M13.
+    is on. POST /campaigns/{id}/proxy/start accepts an optional body
+    {"expose_host": "..."} (M12 Phase F): the running proxy is additionally
+    served through the shared public HTTPS front — ONE SNI-routed TLS listener
+    (AITMPROXY_FRONT_ENABLED) relaying into the private per-campaign listeners —
+    with per-host certificates from ACME DNS-01 (Cloudflare DNS provider) or
+    static PEM files. The host must normalize and be (or be a subdomain of) a
+    tenant-owned verified inventory domain (400 otherwise, or when the front is
+    disabled); a certificate or front-bind failure fails the whole start (502/
+    503) leaving nothing running. The response/status schema gains
+    exposed_host/front_addr. Audited campaign.proxy.start with the exposure.
     0.20.0 closes the M8d procurement loop: POST /domains accepts an optional
     candidate_id linking an imported domain back to its domain candidate (which
     is promoted to 'imported', audited with from/to), and
@@ -533,10 +542,23 @@ paths:
         reserved MFA mode or clone_strategy=llm_assisted -> 501, no bound profile
         -> 409. If the upstream login page cannot be fetched/cloned at start ->
         502 (no listener is left running). Audited campaign.proxy.start.
+
+        M12 Phase F: with an expose_host body the proxy is also served through
+        the shared public HTTPS front (SNI-routed TLS relay; the campaign's own
+        listener stays localhost-only). The host must be (or be a subdomain of)
+        a tenant-owned verified inventory domain (400 otherwise), the front must
+        be enabled (400), and a certificate issuance failure (502) or front bind
+        failure (503) rolls the whole start back — nothing is left running.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProxyStartRequest" }
       responses:
         "200": { description: Proxy running, content: { application/json: { schema: { $ref: "#/components/schemas/ProxyStatus" } } } }
+        "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
@@ -2718,6 +2740,18 @@ components:
         is_default:    { type: boolean }
         created_at:    { type: string, format: date-time }
         updated_at:    { type: string, format: date-time }
+    ProxyStartRequest:
+      type: object
+      description: >
+        M12 Phase F optional body for proxy start. Empty/absent body keeps the
+        classic localhost-only start. expose_host serves the proxy through the
+        shared public HTTPS front; it must be (or be a subdomain of) a
+        tenant-owned verified inventory domain.
+      properties:
+        expose_host:
+          type: string
+          maxLength: 253
+          description: Public hostname (SNI) the shared HTTPS front routes to this campaign.
     ProxyStatus:
       type: object
       description: >
@@ -2732,6 +2766,8 @@ components:
         clone_snapshot_hash: { type: string, description: "sha256 hex of the login-page clone generated at start (M5 Phase 2); also stamped onto capture events" }
         clone_generated_at:  { type: string, format: date-time, description: when the clone was generated }
         upstream_fetch_ok:   { type: boolean, description: whether the upstream login page was fetched successfully at start }
+        exposed_host: { type: string, description: "M12: public hostname (SNI) the shared HTTPS front routes to this campaign; present only when exposed" }
+        front_addr:   { type: string, description: "M12: bound host:port of the shared public HTTPS front; present only when exposed" }
       required: [running]
     TenantPolicy:
       type: object

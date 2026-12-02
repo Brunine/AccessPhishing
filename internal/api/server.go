@@ -101,6 +101,12 @@ type Deps struct {
 	// AITMProxyCloneTimeout bounds each clone fetch of the upstream login page.
 	// Zero defaults to 15s.
 	AITMProxyCloneTimeout time.Duration
+	// AITMFront enables the shared public HTTPS front (M12 Phase F): ONE
+	// SNI-routed TLS listener that relays into the private per-campaign
+	// listeners (ADR-0004). Non-nil AITMFront is the certificate source; nil
+	// keeps every proxy localhost-only and exposure requests fail closed (400).
+	AITMFront     aitmproxy.CertSource
+	AITMFrontAddr string
 	// TLSInspector probes a host's leaf certificate for domain diagnostics; nil
 	// uses dnsdiag.TLS. Injected in tests to supply a certificate with a known
 	// NotAfter. Like the DNS resolver, it is only ever given a stored domain name.
@@ -151,6 +157,7 @@ type Server struct {
 	osintResults *osintresult.Repository
 	users        *user.Repository
 	aitm         *aitmproxy.Manager
+	aitmFront    *aitmproxy.Front
 	cloneDir     string
 	cloneHTTP    *http.Client
 }
@@ -209,7 +216,7 @@ func NewServer(d Deps) *Server {
 		reg.Register(b)
 		reg.SetFallback(b)
 	}
-	return &Server{
+	s := &Server{
 		pool:         d.Pool,
 		baseURL:      d.BaseURL,
 		cipher:       d.Cipher,
@@ -252,11 +259,24 @@ func NewServer(d Deps) *Server {
 		cloneDir:     cloneDir,
 		cloneHTTP:    cloneHTTP,
 	}
+	// Shared public HTTPS front (M12 Phase F). Without a certificate source the
+	// manager stays exposer-less and exposure requests fail closed
+	// (aitmproxy.ErrFrontDisabled -> 400).
+	if d.AITMFront != nil {
+		front := aitmproxy.NewFront(d.AITMFrontAddr, d.AITMFront, nil)
+		s.aitm.SetExposer(front)
+		s.aitmFront = front
+	}
+	return s
 }
 
 // AITMProxies exposes the AiTM proxy manager so the process can stop every live
 // proxy on graceful shutdown.
 func (s *Server) AITMProxies() *aitmproxy.Manager { return s.aitm }
+
+// AITMFront exposes the shared public HTTPS front so shutdown can close it
+// after every proxy has stopped. Nil when no front is configured.
+func (s *Server) AITMFront() *aitmproxy.Front { return s.aitmFront }
 
 // Router builds the root http.Handler with base middleware and routes.
 func (s *Server) Router() http.Handler {
