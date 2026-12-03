@@ -326,7 +326,7 @@ func (r *Repository) ListByEngagement(ctx context.Context, q db.Querier, tenantI
 	FROM domain_assignments a
 	JOIN domains d ON d.id = a.domain_id
 	WHERE a.tenant_id = $1 AND a.engagement_id = $2 AND a.status <> 'revoked'
-	ORDER BY d.name ASC`
+	ORDER BY d.name COLLATE "C" ASC`
 	rows, err := q.Query(ctx, sql, tenantID, engagementID)
 	if err != nil {
 		return nil, fmt.Errorf("domain: list by engagement: %w", err)

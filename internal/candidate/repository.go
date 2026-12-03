@@ -102,7 +102,7 @@ func (r *Repository) SetRank(ctx context.Context, q db.Querier, tenantID, engage
 func (r *Repository) ListByEngagement(ctx context.Context, q db.Querier, tenantID, engagementID uuid.UUID) ([]Candidate, error) {
 	const sql = `SELECT ` + candCols + ` FROM domain_candidates
 	             WHERE tenant_id = $1 AND engagement_id = $2
-	             ORDER BY rank ASC NULLS LAST, name ASC`
+	             ORDER BY rank ASC NULLS LAST, name COLLATE "C" ASC`
 	rows, err := q.Query(ctx, sql, tenantID, engagementID)
 	if err != nil {
 		return nil, fmt.Errorf("candidate: list: %w", err)
@@ -276,7 +276,7 @@ func (r *Repository) ListQuotesByEngagement(ctx context.Context, q db.Querier, t
 	             FROM domain_price_quotes pq
 	             JOIN domain_candidates dc ON dc.id = pq.candidate_id
 	             WHERE pq.tenant_id = $1 AND dc.engagement_id = $2
-	             ORDER BY pq.registrar ASC`
+	             ORDER BY pq.registrar COLLATE "C" ASC`
 	rows, err := q.Query(ctx, sql, tenantID, engagementID)
 	if err != nil {
 		return nil, fmt.Errorf("candidate: list quotes: %w", err)
@@ -301,7 +301,7 @@ func (r *Repository) ListQuotesByEngagement(ctx context.Context, q db.Querier, t
 // ListProviders returns the registrar_providers catalog, name-ordered.
 func (r *Repository) ListProviders(ctx context.Context, q db.Querier) ([]Provider, error) {
 	const sql = `SELECT id, name, api_kind, enabled, base_url, notes, created_at
-	             FROM registrar_providers ORDER BY name ASC`
+	             FROM registrar_providers ORDER BY name COLLATE "C" ASC`
 	rows, err := q.Query(ctx, sql)
 	if err != nil {
 		return nil, fmt.Errorf("candidate: list providers: %w", err)
