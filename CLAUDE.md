@@ -67,10 +67,9 @@ concise. Tables for tradeoffs, code blocks for everything executable.
 - [x] M13 PaaS production layer (M13a production compose stack DONE — PR #18;
       M13b provisioning automation DONE — PR #20; M13c DNS automation DONE —
       PR #21; M13d quotas DONE — PR #22; M13e backup/upgrade automation DONE)
-- [ ] M14 Productization (remaining sweep: operator UI for
-      proxies/phishlets/sessions, final doc cleanup; M14a sweep, M14b
-      proxy-host tracking routes + PUBLIC_LINK_HOST, and M14c ADR-0001
-      finish-with-reload are DONE)
+- [x] M14 Productization (M14a sweep, M14b proxy-host tracking routes +
+      PUBLIC_LINK_HOST, M14c ADR-0001 finish-with-reload, M14d operator UI
+      for proxies/phishlets/sessions, M14e final doc cleanup — all DONE)
 
 Victim state machine: sent → delivered → opened → clicked → creds → session_hijacked → post_exploitation
 
@@ -83,11 +82,10 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 ## PROJECT STATE (updated 2026-12-03)
 
 ### Facts
-- main HEAD: 990072b (Merge PR #26, M14c profile hot reload).
-  Branch in flight: feat/m14c-profile-reload — merged as PR #26 (commits
-  5d4279c profile-stamped instances + Manager.Reload, 01b7c1d
-  POST /campaigns/{id}/proxy/reload + profile_stale, 286fbdc ADR-0001
-  closure docs).
+- main HEAD: f39f17f (Merge PR #28, M14d operator UI).
+  Branch in flight: feat/m14e-doc-cleanup — final doc cleanup (this PR):
+  PROJECT STATE refresh; *.go text eol=lf in .gitattributes retires the
+  local gofmt-noise debt (committed blobs were already LF-normalized).
   Migrations head: 0025 (tenant_quotas, M13d) — next is 0026. OpenAPI:
   0.25.0 — M14c added POST /campaigns/{id}/proxy/reload and the running
   profile stamp on ProxyStatus (profile_id/profile_version/
@@ -101,13 +99,24 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   reverses the names-only ingest boundary), 0004 (public exposure = shared
   SNI front, inventory-gated hostnames), 0005 (tenant provisioning is
   API-atomic; first tenant stays DB-direct), 0006 (DNS automation is
-  bring-your-own-credential with a platform fallback). M13d/M13e/M14a/M14b
-  add no ADR; M14c closed 0001 rather than adding one.
+  bring-your-own-credential with a platform fallback). M13d/M13e/M14a/M14b/
+  M14d/M14e add no ADR; M14c closed 0001 rather than adding one.
 - Production deploy stack: deploy/docker-compose.prod.yml + Caddy edge +
   one-shot migrate runner + scheduled backup sidecar; ops docs in
   deploy/README.md, upgrade notes in docs/UPGRADES.md.
 
 ### Completed (recent, newest first)
+- M14d operator UI (branch feat/m14d-operator-ui, merged PR #28):
+  d13489e adds the App Profiles page (/profiles — list, raw-YAML import
+  via POST /profiles/import with VALIDATION.md violations surfaced,
+  in-place YAML edit through the {spec_yaml} envelope), the AiTM proxy
+  panel on CampaignDetail (start with optional expose_host, stop,
+  explicit reload; running-stamp rows; profile_stale drift banner with
+  a reload action), and the metadata-only sessions viewer + audited
+  Netscape jar export. LaunchForm gains an optional app_profile_id
+  select so console-launched campaigns can bind a profile. web/src
+  types + client namespaces mirror OpenAPI 0.25.0 — no spec change,
+  no migration.
 - M14c operator-triggered AiTM proxy profile hot reload (branch
   feat/m14c-profile-reload, merged PR #26): 5d4279c stamps proxy instances
   with ProfileStamp{ID, Version, Checksum} and adds Manager.Reload — an
@@ -222,7 +231,7 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 - Gmail delivery + IMAP bounce polling: implemented and config-gated
   (M14a reclassified the stale "stub" label — the code on disk is complete
   and tested); no live-service smoke yet (operator-side).
-- M9c/M9d deferred (revive-or-cut in M14).
+- M9c/M9d deferred (cut to backlog in the M14a sweep).
 - Cloudflare is the only implemented DNS-01 provider (Static PEM covers
   non-Cloudflare setups).
 - Recipient links default to BASE_URL; PUBLIC_LINK_HOST (M14b) resolves the
@@ -230,21 +239,22 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   of the tracking routes closes the landing-host half. Remaining seam: a
   dedicated link host needs its own TLS termination outside the compose
   stack.
-- Local gofmt -l noise on internal/aitmproxy/clone_test.go and
-  rewrite_test.go (CRLF checkout churn after the .gitattributes
-  normalization; the committed files are normalized).
 
 ### Next milestone
-- M14 — productization (the finish line): remaining slices are the operator
-  UI for proxies/phishlets/sessions and final doc cleanup. M14a sweep DONE
-  (Gmail/IMAP reclassified implemented; drill version semantics; COLLATE "C"
-  pins; bounce unit tests). M14b proxy-host tracking routes +
-  PUBLIC_LINK_HOST DONE on feat/m14b-proxy-links. M14c ADR-0001
-  finish-with-reload DONE on feat/m14c-profile-reload (merged PR #26):
-  POST /campaigns/{id}/proxy/reload + profile_stale + Manager.Reload;
-  OpenAPI 0.25.0; ADR-0001 closed. Sweep verdicts: M9c/M9d cut to backlog;
-  Cloudflare-only DNS-01, amass TODO, pfdata backup coverage, M13d guard
-  seams = accept + document. The M13 layer is complete (M13a–M13e all done).
+- None — the roadmap is complete. M14 — productization (the finish line) —
+  is DONE: M14a sweep (Gmail/IMAP reclassified implemented; drill version
+  semantics; COLLATE "C" pins; bounce unit tests), M14b proxy-host tracking
+  routes + PUBLIC_LINK_HOST, M14c ADR-0001 finish-with-reload (merged
+  PR #26: POST /campaigns/{id}/proxy/reload + profile_stale +
+  Manager.Reload; OpenAPI 0.25.0; ADR-0001 closed), M14d operator UI for
+  proxies/phishlets/sessions (merged PR #28: App Profiles page with
+  raw-YAML import/edit + violations, AiTM proxy panel with the running
+  stamp + stale/reload flow, sessions viewer + audited Netscape export,
+  app_profile_id in LaunchForm), M14e final doc cleanup (this PR: PROJECT
+  STATE refresh; *.go text eol=lf retires the gofmt-noise debt). Sweep
+  verdicts: M9c/M9d cut to backlog; Cloudflare-only DNS-01, amass TODO,
+  pfdata backup coverage, M13d guard seams = accept + document. The M13
+  layer is complete (M13a–M13e all done).
 - M13d quotas shipped report-only (PF_QUOTAS_ENFORCE default false); flipping a
   deployment to enforcement and seeding per-tenant caps is an ops decision, not
   more code. Known guard seams: recipients are capped via a launch-time freeze
