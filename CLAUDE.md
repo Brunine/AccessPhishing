@@ -39,9 +39,10 @@ concise. Tables for tradeoffs, code blocks for everything executable.
 ## MODULES (build order)
 - [x] M1 Orchestrator core (API, schema, RBAC, audit)
 - [x] M2 Target management (import, grouping, suppression, policies)
-- [~] M3 Delivery engine (SMTP + Microsoft Graph shipped with the approval
-      gate, Asynq worker, bounce NDR parse/ingest/process; the Gmail channel
-      and the IMAP bounce poller are config-gated stubs — finish-or-cut in M14)
+- [x] M3 Delivery engine (SMTP + Microsoft Graph + Gmail shipped with the
+      approval gate, Asynq worker, bounce NDR parse/ingest/process + IMAP
+      bounce poller — Gmail/IMAP are config-gated and implemented; M14a
+      reclassified the stale "stub" label; live-service smoke is operator-side)
 - [x] M4 Tracking (links, pixels, victim state machine webhooks)
 - [x] M5 AiTM integration (v2 reverse proxy + clone rendering, phishlet repo
       with SCHEMA v2, cookie/credential vault, public HTTPS front;
@@ -55,8 +56,8 @@ concise. Tables for tradeoffs, code blocks for everything executable.
       dashboard charts + executive PDF export + platform-admin cross-tenant
       console)
 - [~] M9 Secondary vectors (M9a SMS/smishing DONE; M9b QR/quishing DONE; M9c
-      collaboration channels and M9d MFA-fatigue deferred — revive-or-cut in
-      M14; BitB injects declined)
+      collaboration channels and M9d MFA-fatigue cut to backlog in the M14a
+      sweep; BitB injects declined)
 - [x] M10 Own reverse proxy v2 (M10a engine adapter + health; M10b application
       profiles — validator, CRUD, checksum stamping, owa.yaml; per-request
       profile re-resolution = ADR-0001, open)
@@ -66,9 +67,9 @@ concise. Tables for tradeoffs, code blocks for everything executable.
 - [x] M13 PaaS production layer (M13a production compose stack DONE — PR #18;
       M13b provisioning automation DONE — PR #20; M13c DNS automation DONE —
       PR #21; M13d quotas DONE — PR #22; M13e backup/upgrade automation DONE)
-- [ ] M14 Productization (UI for proxies/phishlets/sessions, doc cleanup,
-      deferred-item sweep: M9c/M9d revive-or-cut, ADR-0001, Gmail/IMAP
-      finish-or-cut)
+- [ ] M14 Productization (remaining sweep: M14b BASE_URL → proxy-hostname
+      links, M14c ADR-0001 re-resolution — decided: finish with reload; then
+      UI for proxies/phishlets/sessions, doc cleanup; M14a sweep DONE)
 
 Victim state machine: sent → delivered → opened → clicked → creds → session_hijacked → post_exploitation
 
@@ -81,11 +82,11 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 ## PROJECT STATE (updated 2026-12-03)
 
 ### Facts
-- main HEAD: c6490dc (Merge PR #22, M13d quotas). Migrations head: 0025
-  (tenant_quotas, M13d) — next is 0026. OpenAPI: 0.24.0 — M13e is deploy-only
-  (no API change) and skipped the bump, per M13a precedent; the next bump is
-  reserved for M14. (Before the M13d branch: 830cd39 / migrations 0024 /
-  OpenAPI 0.23.0.)
+- main HEAD: 01dc4a5 (Merge PR #23, M13e backup/upgrade automation).
+  Migrations head: 0025 (tenant_quotas, M13d) — next is 0026. OpenAPI: 0.24.0
+  — deploy/internal-only milestones (M13e, M14a) skip the bump per M13a
+  precedent; the next bump is reserved for an API-visible M14 slice.
+  (Before the M13d branch: 830cd39 / migrations 0024 / OpenAPI 0.23.0.)
 - ADRs: 0001 (app profiles file-defined/DB-backed; per-request re-resolution
   open), 0002 (domain expiry = scheduled roll), 0003 (full-capture vault
   reverses the names-only ingest boundary), 0004 (public exposure = shared
@@ -97,6 +98,16 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   deploy/README.md, upgrade notes in docs/UPGRADES.md.
 
 ### Completed (recent, newest first)
+- M14a deferred-item sweep (branch feat/m14a-sweep): Gmail/IMAP reclassified
+  as implemented (config-gated, unit + integration tested) — the "stub" label
+  was stale; live-service smoke is an operator-side follow-up. restore.sh
+  drill version semantics fixed: the restored schema_migrations version must
+  be a migration the checkout ships (older dumps drill fine pre-upgrade; a
+  version newer than the checkout fails) and not dirty. Locale-sensitive
+  text ORDER BYs pinned to COLLATE "C" (candidate name/registrar/provider,
+  domain name, recipient email). internal/bounce unit tests added
+  (ParseNDR, IMAPConfig helpers). No API change, no OpenAPI bump, no
+  migration, no ADR.
 - M13e backup/upgrade automation (branch feat/m13e-backup-upgrade): `backup`
   sidecar service in the prod compose (postgres:16-alpine, bind-mounted
   deploy/backup/run.sh — pg_dump -Fc every PF_BACKUP_INTERVAL s, keeps newest
@@ -169,11 +180,10 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 ### Known debt
 - ADR-0001 open: the proxy compiles the profile snapshot at proxy start;
   per-request profile re-resolution deferred.
-- Gmail delivery + IMAP bounce polling: config-gated stubs.
+- Gmail delivery + IMAP bounce polling: implemented and config-gated
+  (M14a reclassified the stale "stub" label — the code on disk is complete
+  and tested); no live-service smoke yet (operator-side).
 - M9c/M9d deferred (revive-or-cut in M14).
-- Locale-sensitive text ORDER BYs outside the pinned session sort
-  (candidates.name, domains.name, recipients.email) — pin-or-accept
-  decision in M13/M14.
 - Cloudflare is the only implemented DNS-01 provider (Static PEM covers
   non-Cloudflare setups).
 - Recipient links build from BASE_URL; pointing them at an exposed proxy
@@ -183,10 +193,14 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   normalization; the committed files are normalized).
 
 ### Next milestone
-- M14 — productization (the finish line): UI for proxies/phishlets/sessions,
-  doc cleanup, deferred-item sweep (M9c/M9d revive-or-cut, ADR-0001
-  finish-or-cut, Gmail/IMAP finish-or-cut). The M13 layer is complete
-  (M13a–M13e all done).
+- M14 — productization (the finish line): remaining sweep slices (M14b
+  BASE_URL → proxy-hostname recipient links; M14c ADR-0001 profile
+  re-resolution — decided: finish with reload), then the UI for
+  proxies/phishlets/sessions and doc cleanup. M14a sweep DONE (Gmail/IMAP
+  reclassified implemented; drill version semantics; COLLATE "C" pins;
+  bounce unit tests). Sweep verdicts: M9c/M9d cut to backlog;
+  Cloudflare-only DNS-01, amass TODO, pfdata backup coverage, M13d guard
+  seams = accept + document. The M13 layer is complete (M13a–M13e all done).
 - M13d quotas shipped report-only (PF_QUOTAS_ENFORCE default false); flipping a
   deployment to enforcement and seeding per-tenant caps is an ops decision, not
   more code. Known guard seams: recipients are capped via a launch-time freeze

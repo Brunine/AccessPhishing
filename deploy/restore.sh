@@ -16,8 +16,10 @@
 #   PGUSER              default phishforge
 #
 # Checks performed on the restored DB:
-#   - schema_migrations exists, is not dirty, and its version equals the head
-#     of migrations/ (golang-migrate state — the prod migrate runner owns it)
+#   - schema_migrations exists, is not dirty, and its version is a migration
+#     this checkout ships (golang-migrate state — the prod migrate runner owns
+#     it). An older dump drills fine pre-upgrade; a version NEWER than this
+#     checkout fails.
 #   - public table count (printed; sanity-warned when implausibly low)
 #   - tenants/users row counts (printed)
 
@@ -38,10 +40,11 @@ TS=$(date '+%Y%m%d-%H%M%S')
 scratch="phishforge_restore_drill_$TS"
 
 here=$(cd "$(dirname "$0")" && pwd)
-mighead=$(ls "$here"/../migrations/*.up.sql 2>/dev/null \
+migs=$(ls "$here"/../migrations/*.up.sql 2>/dev/null \
   | sed 's|.*/\([0-9][0-9][0-9][0-9]\)_.*|\1|; s|^0*||' \
-  | sort -n | tail -1)
-[ -n "$mighead" ] || { echo "restore: cannot determine migrations head" >&2; exit 1; }
+  | sort -n)
+[ -n "$migs" ] || { echo "restore: cannot determine migrations head" >&2; exit 1; }
+mighead=$(echo "$migs" | tail -1)
 
 if [ -z "${POSTGRES_CONTAINER:-}" ]; then
   # The compose file interpolates PF_DB_PASSWORD mandatorily, so the lookup
@@ -94,8 +97,16 @@ state=$(pg "$scratch" "SELECT version, dirty FROM schema_migrations") || {
 }
 version=$(echo "$state" | cut -d'|' -f1)
 dirty=$(echo "$state" | cut -d'|' -f2)
-if [ "$version" != "$mighead" ]; then
-  echo "restore: FAILED — migration version $version, expected $mighead" >&2
+# Version semantics: the dump may be OLDER than this checkout (drilling the
+# current backup against a newer tree pre-upgrade is legitimate and passes),
+# but the version must be a migration this checkout actually ships, and never
+# newer than the head.
+if [ "$version" -gt "$mighead" ] 2>/dev/null; then
+  echo "restore: FAILED — dump migration version $version is NEWER than this checkout's migrations head $mighead (upgrade the checkout before drilling)" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$migs" | grep -qx "$version"; then
+  echo "restore: FAILED — migration version $version is not a migration this checkout ships (head $mighead)" >&2
   exit 1
 fi
 if [ "$dirty" != "f" ]; then
@@ -107,7 +118,7 @@ tables=$(pg "$scratch" "SELECT count(*) FROM information_schema.tables WHERE tab
 tenants=$(pg "$scratch" "SELECT count(*) FROM tenants")
 users=$(pg "$scratch" "SELECT count(*) FROM users")
 
-log "PASS — migration version $version (head $mighead), not dirty"
+log "PASS — migration version $version (a migration this checkout ships, head $mighead), not dirty"
 log "      public tables: $tables | tenants: $tenants | users: $users"
 if [ "$tables" -lt 10 ]; then
   log "WARNING: implausibly low table count — inspect the scratch DB before deleting"

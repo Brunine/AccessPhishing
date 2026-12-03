@@ -150,7 +150,7 @@ JOIN contacts c ON c.id = r.contact_id
 LEFT JOIN campaign_targets ct
        ON ct.campaign_id = r.campaign_id AND ct.contact_id = r.contact_id
 WHERE r.tenant_id = $1 AND r.campaign_id = $2
-ORDER BY c.email`
+ORDER BY c.email COLLATE "C"`
 	rows, err := q.Query(ctx, sql, tenantID, campaignID)
 	if err != nil {
 		return nil, fmt.Errorf("recipient: list state: %w", err)

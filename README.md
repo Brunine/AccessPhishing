@@ -96,7 +96,7 @@ runner, web console, OSINT service).
 | --- | --- | --- |
 | M1 Orchestrator core | ✅ | chi HTTP API, Postgres schema, RBAC, API-key auth, append-only events state machine, audit log |
 | M2 Target management | ✅ | contacts, groups, suppression-aware bulk import, tenant isolation |
-| M3 Delivery engine | ✅ | templates + approval gate, Asynq worker, SMTP / Microsoft Graph channels, NDR bounce ingest (the Gmail channel and the IMAP poller are config-gated stubs) |
+| M3 Delivery engine | ✅ | templates + approval gate, Asynq worker, SMTP / Microsoft Graph / Gmail channels, NDR bounce ingest + config-gated IMAP bounce poller |
 | M4 Launch & tracking | ✅ | recipient snapshot with unguessable path tokens, public `/t` click + `/px` open tracking, victim state machine |
 | M5 AiTM integration | ✅ | supervised engine subprocesses, reverse-proxy phishlet engine with clone rendering, capture vault, public HTTPS front |
 | M6 LLM service | ✅ | Ollama client, generate→draft→approve→promote pipeline, strict prompt-template library |
@@ -191,7 +191,7 @@ issued via ACME DNS-01 (ADR-0004).
 
 | Channel | Status | Funnel coverage |
 | --- | --- | --- |
-| Email (SMTP, Microsoft Graph; Gmail is a config-gated stub) | ✅ | sent → delivered → opened → clicked → creds → session |
+| Email (SMTP, Microsoft Graph, Gmail) | ✅ | sent → delivered → opened → clicked → creds → session |
 | SMS (smishing) | ✅ (M9a) | sent → clicked → creds → session |
 | QR codes (quishing) | ✅ (M9b) | token issued → clicked → creds → session |
 | Teams / Slack / WhatsApp | planned (M9c — deferred) | sent → clicked → creds → session |
