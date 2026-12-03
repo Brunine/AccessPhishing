@@ -36,7 +36,7 @@ func compiledForUpstream(t *testing.T, baseURL, loginPath string) Compiled {
 }
 
 func TestGenerateCloneUnsupportedStrategy(t *testing.T) {
-	in := NewInstanceFromCompiled(Compiled{CloneStrategy: "llm_assisted"}, nil, nil)
+	in := NewInstanceFromCompiled(Compiled{CloneStrategy: "llm_assisted"}, nil, nil, nil)
 	err := in.GenerateClone(context.Background(), &http.Client{}, t.TempDir(), "camp")
 	if !errors.Is(err, ErrCloneStrategyUnsupported) {
 		t.Fatalf("llm_assisted must be unsupported, got %v", err)
@@ -46,7 +46,7 @@ func TestGenerateCloneUnsupportedStrategy(t *testing.T) {
 func TestGenerateCloneFetchFailFailsClosed(t *testing.T) {
 	// Point at a closed port so the fetch fails.
 	comp := compiledForUpstream(t, "http://127.0.0.1:1", "/logon")
-	in := NewInstanceFromCompiled(comp, nil, nil)
+	in := NewInstanceFromCompiled(comp, nil, nil, nil)
 	err := in.GenerateClone(context.Background(), &http.Client{}, t.TempDir(), "camp")
 	if !errors.Is(err, ErrUpstreamFetch) {
 		t.Fatalf("closed upstream must fail closed, got %v", err)
@@ -72,7 +72,7 @@ func TestGenerateCloneAndServe(t *testing.T) {
 	defer upstream.Close()
 
 	comp := compiledForUpstream(t, upstream.URL, "/logon")
-	in := NewInstanceFromCompiled(comp, nil, nil)
+	in := NewInstanceFromCompiled(comp, nil, nil, nil)
 
 	dir := t.TempDir()
 	if err := in.GenerateClone(context.Background(), &http.Client{}, dir, "camp"); err != nil {

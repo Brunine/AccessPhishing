@@ -123,7 +123,7 @@ func TestCampaignSend(t *testing.T) {
 
 	// --- delivery core (what the worker runs) ---
 	cip, _ := crypto.New(strings.Repeat("ab", 32))
-	res, err := delivery.NewSender(pool, cip, "http://base.local", 4).SendCampaign(ctx, tn.ID, camp.ID)
+	res, err := delivery.NewSender(pool, cip, "http://base.local", "", 4).SendCampaign(ctx, tn.ID, camp.ID)
 	if err != nil {
 		t.Fatalf("send campaign: %v", err)
 	}

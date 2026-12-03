@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -250,6 +251,30 @@ func (s *Server) resolveTargets(r *http.Request, tx db.Querier, tenantID uuid.UU
 	return targets, nil
 }
 
+// linkBaseURL returns the victim-facing origin tracking links are built from:
+// PUBLIC_LINK_HOST when configured, else BASE_URL. It is the panel/API origin
+// by default, so a deployed instance that leaves the override empty keeps its
+// historical link shape (M14b). A trailing slash is trimmed for stability.
+func (s *Server) linkBaseURL() string {
+	if s.publicLinkHost != "" {
+		return s.publicLinkHost
+	}
+	return s.baseURL
+}
+
+// PublicTrackingHandler serves the victim-facing tracking routes (/t/{token},
+// /px/{token}) as a standalone handler so it can be mounted on hosts other
+// than the panel router — the AiTM proxy hosts mount it (M14b), and the panel
+// Router() keeps its own copy of the same routes. Each call builds a fresh
+// router with its own per-IP rate limit (same budget as the panel group).
+func (s *Server) PublicTrackingHandler() http.Handler {
+	r := chi.NewRouter()
+	r.Use(newRateLimiter(60, time.Minute).middleware)
+	r.Get("/t/{token}", s.trackClick)
+	r.Get("/px/{token}", s.trackOpen)
+	return r
+}
+
 // --- links (operator) -----------------------------------------------------
 
 func (s *Server) campaignLinks(w http.ResponseWriter, r *http.Request) {
@@ -278,8 +303,8 @@ func (s *Server) campaignLinks(w http.ResponseWriter, r *http.Request) {
 			"recipient_id": rec.ID,
 			"contact_id":   rec.ContactID,
 			"token":        rec.Token,
-			"click_url":    s.baseURL + "/t/" + rec.Token,
-			"pixel_url":    s.baseURL + "/px/" + rec.Token,
+			"click_url":    s.linkBaseURL() + "/t/" + rec.Token,
+			"pixel_url":    s.linkBaseURL() + "/px/" + rec.Token,
 		})
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items})

@@ -61,21 +61,28 @@ type Instance struct {
 	// clone is the generated login-page clone served at the proxy root (Phase 2),
 	// populated by GenerateClone at start. Until then the proxy fails closed.
 	clone cloneState
+	// tracking, when non-nil, serves the public tracking routes (/t/ and /px/)
+	// on this proxy host too, so victim-facing links can point at the same
+	// origin victims actually visit (M14b). Mounted before the "/" catch-all.
+	tracking http.Handler
 }
 
 // NewInstance compiles a profile spec into a servable proxy instance. The spec
 // must already be schema-valid and runtime-supported (InstantiateFlow cleared).
-func NewInstance(spec map[string]any, sink CaptureSink, logger *slog.Logger) (*Instance, error) {
+// tracking, when non-nil, is mounted at /t/ and /px/ (public click/open
+// tracking) on the proxy host, ahead of the upstream catch-all (M14b).
+func NewInstance(spec map[string]any, sink CaptureSink, logger *slog.Logger, tracking http.Handler) (*Instance, error) {
 	compiled, err := Compile(spec)
 	if err != nil {
 		return nil, err
 	}
-	return NewInstanceFromCompiled(compiled, sink, logger), nil
+	return NewInstanceFromCompiled(compiled, sink, logger, tracking), nil
 }
 
 // NewInstanceFromCompiled builds an instance from an already-compiled profile
-// (used by tests that assert the compilation separately).
-func NewInstanceFromCompiled(compiled Compiled, sink CaptureSink, logger *slog.Logger) *Instance {
+// (used by tests that assert the compilation separately). tracking, when
+// non-nil, is mounted at /t/ and /px/ on the proxy host (M14b).
+func NewInstanceFromCompiled(compiled Compiled, sink CaptureSink, logger *slog.Logger, tracking http.Handler) *Instance {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -84,6 +91,7 @@ func NewInstanceFromCompiled(compiled Compiled, sink CaptureSink, logger *slog.L
 		sink:          sink,
 		logger:        logger,
 		credCanonical: make(map[string]string, len(compiled.Capture.CredentialFormFields)),
+		tracking:      tracking,
 	}
 	for _, f := range compiled.Capture.CredentialFormFields {
 		in.credCanonical[strings.ToLower(f)] = f
@@ -127,8 +135,10 @@ func (in *Instance) newReverseProxy() *httputil.ReverseProxy {
 	}
 }
 
-// Handler returns the full request handler: a mux (health + landing + proxy)
-// wrapped in the capture middleware.
+// Handler returns the full request handler: a mux (health + injected tracking
+// when present + landing + proxy) wrapped in the capture middleware. The
+// tracking prefixes are registered BEFORE the "/" catch-all so ServeMux's
+// longest-pattern rule routes them to the injected handler, never upstream.
 func (in *Instance) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(HealthPath, func(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +146,10 @@ func (in *Instance) Handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
+	if in.tracking != nil {
+		mux.Handle("/t/", in.tracking)
+		mux.Handle("/px/", in.tracking)
+	}
 	mux.HandleFunc("/", in.rootHandler)
 	return in.captureMiddleware(mux)
 }

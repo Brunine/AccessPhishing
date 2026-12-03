@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -128,56 +129,63 @@ type Deps struct {
 	// enforcement at create time (M13d, PF_QUOTAS_ENFORCE). Default false: GET
 	// always exposes usage, nothing is rejected.
 	QuotasEnforce bool
+	// PublicLinkHost overrides the origin victim-facing tracking links are
+	// built from (M14b, PUBLIC_LINK_HOST): click_url, pixel_url, QR click URLs
+	// and delivery-email links. Empty keeps the historical BASE_URL origin.
+	// Engine callback URLs intentionally stay on BASE_URL. Validated and
+	// trailing-slash-trimmed by config.Load.
+	PublicLinkHost string
 }
 
 // Server holds dependencies shared by HTTP handlers.
 type Server struct {
-	pool         *pgxpool.Pool
-	baseURL      string
-	cipher       *crypto.Cipher
-	enqueuer     Enqueuer
-	llm          LLMClient
-	drafts       *llmdraft.Repository
-	prompttpls   *prompttpl.Repository
-	appProfiles  *profiles.Repository
-	tenants      *tenant.Repository
-	campaigns    *campaign.Repository
-	clients      *client.Repository
-	engagements  *engagement.Repository
-	domains      *domain.Repository
-	candidates   *candidate.Repository
-	resolver     dnsdiag.Resolver
-	diagTimeout  time.Duration
-	tlsInspect   func(ctx context.Context, host string, port int, timeout time.Duration) (dnsdiag.TLSInfo, error)
-	tlsThreshold time.Duration
-	qrSize       int
-	qrECLevel    string
-	contacts     *contact.Repository
-	groups       *group.Repository
-	suppressions *suppression.Repository
-	recipients   *recipient.Repository
-	events       *events.Repository
-	vaults       *capturevault.Repository
-	templates    *tmpl.Repository
-	profiles     *sendingprofile.Repository
-	approvals    *approval.Repository
-	keys         *apikey.Service
-	engines      *engine.Manager
-	engineRepo   *enginerepo.Repository
-	engineReg    *adapter.Registry
-	engineHealth *enginehealth.Repository
-	reports      *report.Repository
-	osint        OSINTClient
-	osintResults *osintresult.Repository
-	users        *user.Repository
-	aitm         *aitmproxy.Manager
-	aitmFront    *aitmproxy.Front
-	dnsSvc       *dns.Service
-	dnsCreds     *dns.Credentials
-	frontIP      string
-	cloneDir     string
-	cloneHTTP    *http.Client
-	quotas       quotas.Guard
+	pool           *pgxpool.Pool
+	baseURL        string
+	publicLinkHost string
+	cipher         *crypto.Cipher
+	enqueuer       Enqueuer
+	llm            LLMClient
+	drafts         *llmdraft.Repository
+	prompttpls     *prompttpl.Repository
+	appProfiles    *profiles.Repository
+	tenants        *tenant.Repository
+	campaigns      *campaign.Repository
+	clients        *client.Repository
+	engagements    *engagement.Repository
+	domains        *domain.Repository
+	candidates     *candidate.Repository
+	resolver       dnsdiag.Resolver
+	diagTimeout    time.Duration
+	tlsInspect     func(ctx context.Context, host string, port int, timeout time.Duration) (dnsdiag.TLSInfo, error)
+	tlsThreshold   time.Duration
+	qrSize         int
+	qrECLevel      string
+	contacts       *contact.Repository
+	groups         *group.Repository
+	suppressions   *suppression.Repository
+	recipients     *recipient.Repository
+	events         *events.Repository
+	vaults         *capturevault.Repository
+	templates      *tmpl.Repository
+	profiles       *sendingprofile.Repository
+	approvals      *approval.Repository
+	keys           *apikey.Service
+	engines        *engine.Manager
+	engineRepo     *enginerepo.Repository
+	engineReg      *adapter.Registry
+	engineHealth   *enginehealth.Repository
+	reports        *report.Repository
+	osint          OSINTClient
+	osintResults   *osintresult.Repository
+	users          *user.Repository
+	aitm           *aitmproxy.Manager
+	aitmFront      *aitmproxy.Front
+	dnsSvc         *dns.Service
+	dnsCreds       *dns.Credentials
+	frontIP        string
+	cloneDir       string
+	cloneHTTP      *http.Client
+	quotas         quotas.Guard
 }
 
 // NewServer constructs an API server from its dependencies.
@@ -234,52 +242,55 @@ func NewServer(d Deps) *Server {
 		reg.Register(b)
 		reg.SetFallback(b)
 	}
+	// Victim-facing link origin (M14b): trimmed in config; a trailing slash is
+	// trimmed again here for direct construction in tests.
 	s := &Server{
-		pool:         d.Pool,
-		baseURL:      d.BaseURL,
-		cipher:       d.Cipher,
-		enqueuer:     d.Enqueuer,
-		llm:          d.LLM,
-		drafts:       llmdraft.NewRepository(),
-		prompttpls:   prompttpl.NewRepository(),
-		appProfiles:  profiles.NewRepository(),
-		tenants:      tenant.NewRepository(),
-		campaigns:    campaign.NewRepository(),
-		clients:      client.NewRepository(),
-		engagements:  engagement.NewRepository(),
-		domains:      domain.NewRepository(),
-		candidates:   candidate.NewRepository(),
-		resolver:     resolver,
-		diagTimeout:  diagTimeout,
-		tlsInspect:   tlsInspect,
-		tlsThreshold: tlsThreshold,
-		qrSize:       qrSize,
-		qrECLevel:    qrECLevel,
-		contacts:     contact.NewRepository(),
-		groups:       group.NewRepository(),
-		suppressions: suppression.NewRepository(),
-		recipients:   recipient.NewRepository(),
-		events:       events.NewRepository(d.Pool),
-		vaults:       capturevault.NewRepository(),
-		templates:    tmpl.NewRepository(),
-		profiles:     sendingprofile.NewRepository(),
-		approvals:    approval.NewRepository(),
-		keys:         apikey.NewService(d.Pool),
-		engines:      d.Engines,
-		engineRepo:   enginerepo.NewRepository(),
-		engineReg:    reg,
-		engineHealth: enginehealth.NewRepository(),
-		reports:      report.NewRepository(),
-		osint:        d.OSINT,
-		osintResults: osintresult.NewRepository(),
-		users:        user.NewRepository(),
-		aitm:         aitmproxy.NewManager(d.AITMProxyPortMin, d.AITMProxyPortMax, nil),
-		cloneDir:     cloneDir,
-		cloneHTTP:    cloneHTTP,
-		dnsSvc:       d.DNSService,
-		dnsCreds:     d.DNSCreds,
-		frontIP:      d.AITMFrontIP,
-		quotas:       quotas.Guard{Enforce: d.QuotasEnforce},
+		pool:           d.Pool,
+		baseURL:        d.BaseURL,
+		publicLinkHost: strings.TrimRight(d.PublicLinkHost, "/"),
+		cipher:         d.Cipher,
+		enqueuer:       d.Enqueuer,
+		llm:            d.LLM,
+		drafts:         llmdraft.NewRepository(),
+		prompttpls:     prompttpl.NewRepository(),
+		appProfiles:    profiles.NewRepository(),
+		tenants:        tenant.NewRepository(),
+		campaigns:      campaign.NewRepository(),
+		clients:        client.NewRepository(),
+		engagements:    engagement.NewRepository(),
+		domains:        domain.NewRepository(),
+		candidates:     candidate.NewRepository(),
+		resolver:       resolver,
+		diagTimeout:    diagTimeout,
+		tlsInspect:     tlsInspect,
+		tlsThreshold:   tlsThreshold,
+		qrSize:         qrSize,
+		qrECLevel:      qrECLevel,
+		contacts:       contact.NewRepository(),
+		groups:         group.NewRepository(),
+		suppressions:   suppression.NewRepository(),
+		recipients:     recipient.NewRepository(),
+		events:         events.NewRepository(d.Pool),
+		vaults:         capturevault.NewRepository(),
+		templates:      tmpl.NewRepository(),
+		profiles:       sendingprofile.NewRepository(),
+		approvals:      approval.NewRepository(),
+		keys:           apikey.NewService(d.Pool),
+		engines:        d.Engines,
+		engineRepo:     enginerepo.NewRepository(),
+		engineReg:      reg,
+		engineHealth:   enginehealth.NewRepository(),
+		reports:        report.NewRepository(),
+		osint:          d.OSINT,
+		osintResults:   osintresult.NewRepository(),
+		users:          user.NewRepository(),
+		aitm:           aitmproxy.NewManager(d.AITMProxyPortMin, d.AITMProxyPortMax, nil),
+		cloneDir:       cloneDir,
+		cloneHTTP:      cloneHTTP,
+		dnsSvc:         d.DNSService,
+		dnsCreds:       d.DNSCreds,
+		frontIP:        d.AITMFrontIP,
+		quotas:         quotas.Guard{Enforce: d.QuotasEnforce},
 	}
 	// Shared public HTTPS front (M12 Phase F). Without a certificate source the
 	// manager stays exposer-less and exposure requests fail closed

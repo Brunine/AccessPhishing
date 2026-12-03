@@ -82,9 +82,12 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 ## PROJECT STATE (updated 2026-12-03)
 
 ### Facts
-- main HEAD: 01dc4a5 (Merge PR #23, M13e backup/upgrade automation).
+- main HEAD: c9a792b (Merge PR #24, M14a deferred-item sweep).
+  Branch in flight: feat/m14b-proxy-links (M14b proxy tracking routes +
+  PUBLIC_LINK_HOST; commits a7d3bd7 tracking-route mount + 1dddfe2 link-host
+  override, docs commit pending at push time).
   Migrations head: 0025 (tenant_quotas, M13d) — next is 0026. OpenAPI: 0.24.0
-  — deploy/internal-only milestones (M13e, M14a) skip the bump per M13a
+  — deploy/internal-only milestones (M13e, M14a, M14b) skip the bump per M13a
   precedent; the next bump is reserved for an API-visible M14 slice.
   (Before the M13d branch: 830cd39 / migrations 0024 / OpenAPI 0.23.0.)
 - ADRs: 0001 (app profiles file-defined/DB-backed; per-request re-resolution
@@ -92,12 +95,25 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   reverses the names-only ingest boundary), 0004 (public exposure = shared
   SNI front, inventory-gated hostnames), 0005 (tenant provisioning is
   API-atomic; first tenant stays DB-direct), 0006 (DNS automation is
-  bring-your-own-credential with a platform fallback). M13d/M13e add no ADR.
+  bring-your-own-credential with a platform fallback). M13d/M13e/M14a/M14b
+  add no ADR.
 - Production deploy stack: deploy/docker-compose.prod.yml + Caddy edge +
   one-shot migrate runner + scheduled backup sidecar; ops docs in
   deploy/README.md, upgrade notes in docs/UPGRADES.md.
 
 ### Completed (recent, newest first)
+- M14b proxy tracking routes + PUBLIC_LINK_HOST (branch feat/m14b-proxy-links):
+  a7d3bd7 mounts the public tracking routes (/t/, /px/) on every AiTM proxy
+  host ahead of the upstream catch-all (Instance.tracking http.Handler,
+  PublicTrackingHandler's fresh rate-limited router passed from
+  handlers_campaign_proxy.go) so recipient links work on whichever host the
+  victim lands on. 1dddfe2 adds PUBLIC_LINK_HOST (optional; absolute origin,
+  trailing slash trimmed; empty keeps BASE_URL): victim-facing links flip
+  (click_url/pixel_url/QR/delivery-email + SMS template data) while engine
+  callbacks stay on BASE_URL. Docs updated (env examples, README,
+  deploy/README); no migration, no ADR, no API contract change (endpoints and
+  fields pre-exist; only the origin the URLs carry at runtime changes), so
+  OpenAPI stays 0.24.0 per the deploy/internal-only precedent.
 - M14a deferred-item sweep (branch feat/m14a-sweep): Gmail/IMAP reclassified
   as implemented (config-gated, unit + integration tested) — the "stub" label
   was stale; live-service smoke is an operator-side follow-up. restore.sh
@@ -186,19 +202,22 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 - M9c/M9d deferred (revive-or-cut in M14).
 - Cloudflare is the only implemented DNS-01 provider (Static PEM covers
   non-Cloudflare setups).
-- Recipient links build from BASE_URL; pointing them at an exposed proxy
-  hostname is a delivery-side seam (M13/M14).
+- Recipient links default to BASE_URL; PUBLIC_LINK_HOST (M14b) resolves the
+  pointing-them-at-a-dedicated-origin half of the seam — the proxy-host mount
+  of the tracking routes closes the landing-host half. Remaining seam: a
+  dedicated link host needs its own TLS termination outside the compose
+  stack.
 - Local gofmt -l noise on internal/aitmproxy/clone_test.go and
   rewrite_test.go (CRLF checkout churn after the .gitattributes
   normalization; the committed files are normalized).
 
 ### Next milestone
-- M14 — productization (the finish line): remaining sweep slices (M14b
-  BASE_URL → proxy-hostname recipient links; M14c ADR-0001 profile
-  re-resolution — decided: finish with reload), then the UI for
+- M14 — productization (the finish line): remaining slices (M14c ADR-0001
+  profile re-resolution — decided: finish with reload), then the UI for
   proxies/phishlets/sessions and doc cleanup. M14a sweep DONE (Gmail/IMAP
   reclassified implemented; drill version semantics; COLLATE "C" pins;
-  bounce unit tests). Sweep verdicts: M9c/M9d cut to backlog;
+  bounce unit tests). M14b proxy-host tracking routes + PUBLIC_LINK_HOST DONE
+  on feat/m14b-proxy-links. Sweep verdicts: M9c/M9d cut to backlog;
   Cloudflare-only DNS-01, amass TODO, pfdata backup coverage, M13d guard
   seams = accept + document. The M13 layer is complete (M13a–M13e all done).
 - M13d quotas shipped report-only (PF_QUOTAS_ENFORCE default false); flipping a
