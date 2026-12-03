@@ -372,8 +372,12 @@ func (s *Server) Router() http.Handler {
 				// M5 Phase 1: in-process AiTM reverse-proxy lifecycle (operator).
 				// start compiles the campaign's bound profile + InstantiateFlow
 				// gate (409/501) and binds to the campaign's engagement; stop
-				// tears down; status is read-only.
+				// tears down; status is read-only (+ profile_stale, M14c);
+				// reload (M14c) re-builds the instance through the same gates
+				// and swaps it under the running listener — same port/front
+				// route, no exposure change (that stays stop + start).
 				r.Post("/{id}/proxy/start", s.startCampaignProxy)
+				r.Post("/{id}/proxy/reload", s.reloadCampaignProxy)
 				r.Post("/{id}/proxy/stop", s.stopCampaignProxy)
 				r.Get("/{id}/proxy/status", s.proxyStatus)
 				// M8 reporting: read-only KPI aggregates (operator).

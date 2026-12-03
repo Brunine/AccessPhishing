@@ -1,9 +1,16 @@
 openapi: 3.1.0
 info:
   title: PhishForge Orchestrator API
-  version: 0.24.0
+  version: 0.25.0
   description: >
-    0.24.0 adds M13d per-tenant resource quotas. GET /tenants/{id}/quotas
+    0.25.0 adds M14c (ADR-0001 closure): operator-triggered proxy hot reload —
+    POST /campaigns/{id}/proxy/reload re-builds the campaign's proxy instance
+    through the same gates as start (fail closed) and swaps it under the
+    RUNNING listener (same port, front route and exposure unchanged); it is
+    never fired automatically by a profile update. ProxyStatus gains the running
+    profile stamp (profile_id/profile_version/profile_checksum) and
+    profile_stale, which reports drift of the bound profile from the running
+    snapshot. 0.24.0 adds M13d per-tenant resource quotas. GET /tenants/{id}/quotas
     returns live usage and configured caps for the fixed 13-resource v1 set
     (campaigns, contacts, recipients, templates, sending_profiles, domains,
     engines, api_keys, users, engagements, clients, app_profiles,
@@ -763,6 +770,38 @@ paths:
         "502": { $ref: "#/components/responses/Problem" }
         "503": { $ref: "#/components/responses/Problem" }
 
+  /campaigns/{id}/proxy/reload:
+    post:
+      operationId: reloadCampaignProxy
+      summary: Hot-reload the campaign's AiTM reverse proxy profile (operator)
+      description: >
+        M14c (ADR-0001 closure). Swaps the running proxy to a freshly compiled
+        instance of the campaign's CURRENT bound profile without releasing its
+        port. The replacement is built through the same gates as start —
+        engagement gate, profile binding + load, InstantiateFlow gate, compile,
+        clone regeneration — and ANY failure leaves the old proxy untouched
+        (same status mapping as start: no bound profile -> 409, reserved
+        auth method -> 409, reserved MFA mode or clone_strategy=llm_assisted ->
+        501, upstream fetch failure -> 502). The listener keeps its address and
+        port and the public exposure is unchanged (changing it remains stop +
+        start); in-flight requests finish against the old snapshot and the next
+        request is served by the new one. 409 when no proxy is running for the
+        campaign. Reload is an explicit operator action — it is NEVER fired
+        automatically by a profile update (the audit trail and the frozen
+        launch-time checksum stay the forensic record). Audited
+        campaign.proxy.reload with the old and new profile checksum/version and
+        the new build's port/upstream/clone snapshot.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Reloaded, content: { application/json: { schema: { $ref: "#/components/schemas/ProxyStatus" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "501": { $ref: "#/components/responses/Problem" }
+        "502": { $ref: "#/components/responses/Problem" }
+
   /campaigns/{id}/proxy/stop:
     post:
       operationId: stopCampaignProxy
@@ -783,7 +822,12 @@ paths:
     get:
       operationId: campaignProxyStatus
       summary: AiTM reverse proxy running state (operator)
-      description: Read-only. Reports whether a proxy is live for the campaign and, if so, its bound address/port and upstream.
+      description: >
+        Read-only. Reports whether a proxy is live for the campaign and, if so,
+        its bound address/port and upstream. M14c: when live, the bound profile
+        is compared against the running snapshot — profile_stale reports drift
+        (spec edited or the bound profile replaced since the proxy's compile);
+        it never changes what is served (reload is explicit).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -3045,6 +3089,10 @@ components:
         upstream_fetch_ok:   { type: boolean, description: whether the upstream login page was fetched successfully at start }
         exposed_host: { type: string, description: "M12: public hostname (SNI) the shared HTTPS front routes to this campaign; present only when exposed" }
         front_addr:   { type: string, description: "M12: bound host:port of the shared public HTTPS front; present only when exposed" }
+        profile_id:   { type: string, format: uuid, description: "M14c: app-profile row the running snapshot was compiled from" }
+        profile_version: { type: integer, description: "M14c: profile version of the running snapshot" }
+        profile_checksum: { type: string, description: "M14c: canonical sha256 of the profile spec behind the running snapshot" }
+        profile_stale: { type: boolean, description: "M14c (status endpoint only): the bound profile drifted (checksum/version) from the running snapshot since its compile; the proxy keeps serving the frozen snapshot until an explicit reload" }
       required: [running]
     TenantPolicy:
       type: object

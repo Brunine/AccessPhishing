@@ -61,6 +61,21 @@ deploy/restore.sh backups/phishforge-<pre-upgrade>.dump
 One section per shipped version: what an operator must DO (env additions,
 manual steps), what happens automatically (migrations), and what breaks.
 
+### 0.25.0 (M14c) — 2026-12-03
+
+- Automatic: no new migration (the proxy reload reuses the existing proxy
+  infrastructure; nothing in the database changes).
+- New optional env: none required.
+- API: new operator endpoint `POST /campaigns/{id}/proxy/reload` — an explicit
+  hot-swap of a running AiTM proxy to the campaign's current bound profile
+  (ADR-0001 closure). The swap re-builds through the same gates as start (fail
+  closed) and keeps the listener's port, front route and exposure. `GET
+  /campaigns/{id}/proxy/status` gains `profile_id`, `profile_version`,
+  `profile_checksum` and `profile_stale`. Reload is never automatic: after
+  editing a bound profile, the operator reloads explicitly (audited
+  `campaign.proxy.reload`).
+- Breaking changes: none.
+
 ### 0.24.0 (M13d) — 2026-12-02
 
 - Automatic: migration 0025 `tenant_quotas` (empty by design — quotas are
