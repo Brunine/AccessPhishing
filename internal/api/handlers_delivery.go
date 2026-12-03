@@ -11,6 +11,7 @@ import (
 	"phishforge/internal/auth"
 	"phishforge/internal/campaign"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 	"phishforge/internal/sendingprofile"
 	tmpl "phishforge/internal/template"
 )
@@ -61,6 +62,10 @@ func (s *Server) createTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Templates) {
+		return
+	}
 
 	t, err := s.templates.Create(r.Context(), tx, p.TenantID, p.UserID, in)
 	if err != nil {
@@ -302,6 +307,10 @@ func (s *Server) createSendingProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.SendingProfiles) {
+		return
+	}
 
 	prof, err := s.profiles.Create(r.Context(), tx, p.TenantID, sendingprofile.Input{
 		Name: b.Name, Channel: b.Channel, SMTPHost: b.SMTPHost, SMTPPort: b.SMTPPort, SMTPUser: b.SMTPUser,

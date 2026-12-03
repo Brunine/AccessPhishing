@@ -8,6 +8,7 @@ import (
 	"phishforge/internal/apikey"
 	"phishforge/internal/auth"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 )
 
 // listAPIKeys returns the tenant's API keys (never the secret).
@@ -35,6 +36,16 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := auth.FromContext(r.Context())
+
+	// The api-key create+audit happens inside the apikey service on the pool
+	// (no handler-managed tx), so the guard runs on the pool with the same
+	// handle. It enforces the cap sequentially; the per-(tenant,resource)
+	// advisory lock cannot span statements on a pooled connection, so this
+	// path's concurrent-double-create protection is best-effort (noted in the
+	// M13d report), unlike the in-tx create paths.
+	if !s.enforceQuota(w, r, s.pool, p.TenantID, quotas.APIKeys) {
+		return
+	}
 
 	token, key, err := s.keys.Create(r.Context(), p.TenantID, p.UserID, b.Name)
 	if err != nil {

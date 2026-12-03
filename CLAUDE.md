@@ -64,8 +64,8 @@ concise. Tables for tradeoffs, code blocks for everything executable.
       export + purge job, phishlet SCHEMA v2 — sub_filters/token_capture/up to
       8 hosts, public HTTPS front + ACME DNS-01 inventory-gated exposure)
 - [~] M13 PaaS production layer (M13a production compose stack DONE — PR #18;
-      open: M13b provisioning automation, M13c DNS automation, M13d quotas,
-      M13e backup/upgrade automation)
+      M13b provisioning automation DONE — PR #20; M13c DNS automation DONE —
+      PR #21; M13d quotas DONE; open: M13e backup/upgrade automation)
 - [ ] M14 Productization (UI for proxies/phishlets/sessions, doc cleanup,
       deferred-item sweep: M9c/M9d revive-or-cut, ADR-0001, Gmail/IMAP
       finish-or-cut)
@@ -81,16 +81,31 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 ## PROJECT STATE (updated 2026-12-02)
 
 ### Facts
-- main HEAD: 9b83048 (Merge PR #18). Migrations head: 0023 (capture_vault) —
-  next is 0024. OpenAPI: 0.21.0 — 0.22.0 reserved for M13.
+- main HEAD: 830cd39 (Merge PR #21, M13c DNS automation). Migrations head: 0025
+  (tenant_quotas, M13d) — next is 0026. OpenAPI: 0.24.0 — next bump reserved for
+  M13e / M14. (Before the M13d branch: 830cd39 / migrations 0024 / OpenAPI
+  0.23.0.)
 - ADRs: 0001 (app profiles file-defined/DB-backed; per-request re-resolution
   open), 0002 (domain expiry = scheduled roll), 0003 (full-capture vault
   reverses the names-only ingest boundary), 0004 (public exposure = shared
-  SNI front, inventory-gated hostnames).
+  SNI front, inventory-gated hostnames), 0005 (tenant provisioning is
+  API-atomic; first tenant stays DB-direct), 0006 (DNS automation is
+  bring-your-own-credential with a platform fallback). M13d adds no ADR.
 - Production deploy stack: deploy/docker-compose.prod.yml + Caddy edge +
   one-shot migrate runner; ops docs in deploy/README.md.
 
 ### Completed (recent, newest first)
+- M13d per-tenant resource quotas (branch feat/m13d-quotas): migration 0025
+  tenant_quotas (PK(tenant_id, resource), CHECK-constrained 13-resource enum,
+  limit_value >= 0, updated_at trigger; NO auto-provision — absent row =
+  uncapped). internal/quotas: Resource enum + guard (Guard{Enforce}; Check
+  short-circuits with zero DB I/O when off, else per-(tenant,resource)
+  pg_advisory_xact_lock + cap re-read + count). GET /tenants/{id}/quotas
+  (operator, usage + caps + enforcing flag, 13 items stable order) and PUT
+  /tenants/{id}/quotas/{resource} (admin, null clears, audited
+  tenant.quota.update from→to). Guard wired into all 13 create paths
+  (in-tx except api_keys, which guards on the pool). Hybrid enforcement gated
+  by PF_QUOTAS_ENFORCE (default false, report-only). OpenAPI 0.24.0.
 - M13a production compose stack (PR #18, 9b83048): root Dockerfile (api +
   worker, non-root), web/Dockerfile (tsc-gated Vite build served by Caddy
   static + SPA fallback), deploy/caddy/Caddyfile edge routing (/api/v1/*,
@@ -151,9 +166,13 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   normalization; the committed files are normalized).
 
 ### Next milestone
-- M13b — per-tenant provisioning automation, including the first-tenant
-  bootstrap gap documented in deploy/README.md; then M13c DNS automation,
-  M13d quotas/limits, M13e backup/upgrade automation. OpenAPI 0.22.0 and
-  migration 0024 are reserved for M13.
+- M13e — backup/upgrade automation (the last open M13 slice; M13a–M13d are
+  done). Then the M13 layer is complete.
+- M13d quotas shipped report-only (PF_QUOTAS_ENFORCE default false); flipping a
+  deployment to enforcement and seeding per-tenant caps is an ops decision, not
+  more code. Known guard seams: recipients are capped via a launch-time freeze
+  check (not batch-size aware), and the api_keys path guards on the pool (no
+  cross-statement advisory lock), so its concurrent-double-create protection is
+  best-effort unlike the in-tx paths.
 - After M13: M14 productization (UI for proxies/phishlets/sessions,
   deferred-item sweep, doc cleanup).

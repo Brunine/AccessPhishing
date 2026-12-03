@@ -8,6 +8,7 @@ import (
 	"phishforge/internal/auth"
 	"phishforge/internal/client"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 )
 
 // clientCreateBody is the POST /clients request body. name is required;
@@ -45,6 +46,10 @@ func (s *Server) createClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Clients) {
+		return
+	}
 
 	c, err := s.clients.Create(r.Context(), tx, p.TenantID, in)
 	if err != nil {

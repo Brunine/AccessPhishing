@@ -105,13 +105,34 @@ docker compose -f deploy/docker-compose.prod.yml exec postgres \
 The capture vault stores AES-256-GCM ciphertext keyed by `ARTIFACT_ENC_KEY` —
 back up the key material separately and never commit it.
 
+## Resource quotas (M13d)
+
+Per-tenant resource caps are **report-only by default**. `GET
+/tenants/{id}/quotas` always shows each resource's live usage and configured
+cap (and whether enforcement is on); `PUT /tenants/{id}/quotas/{resource}`
+(admin) sets or clears a cap. Nothing is ever rejected until you opt in:
+
+```sh
+# in .env — turn create-time rejection ON (default: false / report-only)
+PF_QUOTAS_ENFORCE=true
+```
+
+Applies to the `api` service on the next `up` (the create paths are all in the
+API; the `worker` creates no quota'd resources). With the gate on, a guarded
+create that would exceed a tenant's cap returns `403` problem+json
+(`quota exceeded for <resource>: used <n> of <limit>`); a tenant with no cap
+row for a resource stays uncapped (quotas are never auto-provisioned). Leaving
+the gate off (or unset) keeps usage observable while rejecting nothing — seed
+caps first, watch usage, then flip the flag.
+
 ## Known limitations (deliberate scope of M13a)
 
 - Single-host, single-replica: the in-process AiTM proxy manager and the
   engine supervisor assume one `api` instance. Multi-node/multi-replica is
   later M13 work.
-- DNS automation and quota enforcement are still open
-  M13 phases (per-tenant provisioning landed in M13b).
+- Backup/upgrade automation (M13e) is the last open M13 phase; per-tenant
+  provisioning (M13b), DNS automation (M13c) and resource quotas (M13d, see
+  above) have landed.
 - Engine start/stop needs `ENGINE_BINARY_PATH` pointing at a binary inside
   the container (mount one); without it the endpoints return 503 as designed.
 - First-tenant bootstrap is an explicit opt-in step (see "First boot" below;

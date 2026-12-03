@@ -16,6 +16,7 @@ import (
 	"phishforge/internal/auth"
 	"phishforge/internal/campaign"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 	"phishforge/internal/tenant"
 	"phishforge/internal/user"
 )
@@ -196,6 +197,10 @@ func (s *Server) createCampaign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Campaigns) {
+		return
+	}
 
 	c, err := s.campaigns.Create(r.Context(), tx, p.TenantID, p.UserID, in.Name, in.Channel, in.EngagementID)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"phishforge/internal/db"
 	"phishforge/internal/engagement"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 )
 
 // engagementBody is the create/patch request body. starts_at/expires_at are
@@ -89,6 +90,10 @@ func (s *Server) createEngagement(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(r.Context())
 
 	if !s.resolveClientID(w, r, tx, p.TenantID, b.ClientID) {
+		return
+	}
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Engagements) {
 		return
 	}
 

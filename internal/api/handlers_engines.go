@@ -14,6 +14,7 @@ import (
 	"phishforge/internal/enginehealth"
 	"phishforge/internal/enginerepo"
 	"phishforge/internal/httpx"
+	"phishforge/internal/quotas"
 )
 
 // engineStatusRow maps a live manager status onto the DB engine_status enum.
@@ -66,6 +67,10 @@ func (s *Server) createEngine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	if !s.enforceQuota(w, r, tx, p.TenantID, quotas.Engines) {
+		return
+	}
 
 	e, err := s.engineRepo.Create(r.Context(), tx, p.TenantID, in.Name, in.Config)
 	if err != nil {
