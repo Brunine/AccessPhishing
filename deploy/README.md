@@ -82,6 +82,15 @@ initial admin user and the first API key in ONE transaction (OpenAPI 0.22.0).
 - **BASE_URL** builds victim-facing tracking links (`/t/{token}`,
   `/px/{token}`) — route it through the Caddy edge (both prefixes are
   proxied to the API) or a dedicated tracking host.
+- **PUBLIC_LINK_HOST** (M14b, optional): flips just the victim-facing links
+  (click, open, QR, delivery-email) to a dedicated origin. When set, that host
+  must serve the public tracking routes with a valid TLS certificate — Caddy's
+  `@tracking` handle already routes `/t/*` and `/px/*` to the API on the panel
+  host; a separate link host needs its own TLS termination. Engine callback
+  URLs stay on `BASE_URL`.
+- **AiTM proxy hosts** (M14b): every exposed proxy host also mounts the public
+  tracking routes (`/t/`, `/px/`) ahead of its upstream catch-all, so
+  recipient links work on whichever host the victim lands on.
 
 ## Upgrades
 

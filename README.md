@@ -124,6 +124,7 @@ only hard requirement to boot; optional integrations degrade gracefully
 | `API_ADDR` | `:8080` | no | API listen address |
 | `REDIS_ADDR` | `localhost:6379` | no | Redis for the Asynq queue |
 | `BASE_URL` | `http://localhost:8080` | no | public base for tracking links/pixels |
+| `PUBLIC_LINK_HOST` | — | no | optional override: victim-facing link origin (click/pixel/QR/delivery links); empty keeps `BASE_URL` (M14b) |
 | `ARTIFACT_ENC_KEY` | — | for delivery | 32-byte hex AES key; empty disables sending-profile creation (`503`) |
 | `SEND_CONCURRENCY` | `10` | no | worker send concurrency |
 | `APP_ENV` | `dev` | no | environment label |
@@ -182,10 +183,18 @@ adversary-in-the-middle (AiTM) simulations:
 
 A campaign can bind to an engine; when the campaign launches, the engine
 serves the engagement's landing flow and reports events back into the same
-funnel (…→ clicked → creds → session_hijacked) as email campaigns. Proxies can
+funnel (…→ clicked → creds → session_hijacked) as email campaigns. The proxy
+host also serves the public tracking routes (`/t/{token}` click,
+`/px/{token}` open) ahead of its upstream catch-all, so campaign links work
+regardless of which host the victim lands on (M14b). Proxies can
 optionally be exposed publicly over HTTPS on a shared SNI front, with the
 hostname gated to tenant-owned, verified inventory domains and certificates
 issued via ACME DNS-01 (ADR-0004).
+
+Victim-facing tracking links (`/t/{token}`, `/px/{token}` clicks and opens,
+plus QR and delivery-email links) build from `BASE_URL` by default;
+`PUBLIC_LINK_HOST` optionally flips just those links to a dedicated origin
+(engine callbacks stay on `BASE_URL`).
 
 ## Delivery channels
 
