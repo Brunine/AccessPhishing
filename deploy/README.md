@@ -91,6 +91,16 @@ initial admin user and the first API key in ONE transaction (OpenAPI 0.22.0).
 - **AiTM proxy hosts** (M14b): every exposed proxy host also mounts the public
   tracking routes (`/t/`, `/px/`) ahead of its upstream catch-all, so
   recipient links work on whichever host the victim lands on.
+- **Profile hot reload** (M14c): after editing a campaign's bound
+  application profile, an operator triggers `POST
+  /campaigns/{id}/proxy/reload` to swap the running AiTM proxy to the fresh
+  snapshot — same listener/port and unchanged exposure, so victims never
+  see downtime and no relay-side reconfiguration is needed. The reload is
+  never fired automatically by a profile edit; `GET
+  /campaigns/{id}/proxy/status` reports `profile_stale` while the running
+  snapshot drifts. Fail-closed: a failed reload (no bound profile 409,
+  llm_assisted 501, upstream fetch 502, no running proxy 409) leaves the
+  old proxy serving untouched. No compose/env changes.
 
 ## Upgrades
 
