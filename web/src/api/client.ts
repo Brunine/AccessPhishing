@@ -5,6 +5,7 @@
 import type {
   Activity,
   APIKey,
+  AppProfile,
   Approval,
   Campaign,
   CampaignLink,
@@ -28,7 +29,10 @@ import type {
   OSINTResult,
   OSINTStatus,
   PlatformTenant,
+  ProfileViolation,
+  ProxyStatus,
   SendingProfile,
+  SessionList,
   Template,
   Tenant,
   TenantSummary,
@@ -83,29 +87,38 @@ export class ApiError extends Error {
   status: number;
   title: string;
   detail: string;
-  constructor(status: number, title: string, detail: string) {
+  // Profile-import rejections (M10b) carry the exact VALIDATION.md rule
+  // failures on the problem body; every other error leaves this undefined.
+  violations?: ProfileViolation[];
+  constructor(status: number, title: string, detail: string, violations?: ProfileViolation[]) {
     super(detail || title || `HTTP ${status}`);
     this.name = "ApiError";
     this.status = status;
     this.title = title;
     this.detail = detail;
+    this.violations = violations;
   }
 }
 
 const BASE = "/api/v1";
 
-async function request<T>(
-  method: string,
-  path: string,
-  body?: unknown
-): Promise<T> {
-  const headers: Record<string, string> = { "X-API-Key": getKey() };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+interface SendOptions {
+  method: string;
+  path: string;
+  body?: string;
+  contentType?: string;
+}
 
-  const res = await fetch(BASE + path, {
-    method,
+// Shared fetch + error handling for request (JSON bodies) and requestRaw
+// (raw string bodies such as text/yaml profile imports).
+async function send<T>(opts: SendOptions): Promise<T> {
+  const headers: Record<string, string> = { "X-API-Key": getKey() };
+  if (opts.contentType) headers["Content-Type"] = opts.contentType;
+
+  const res = await fetch(BASE + opts.path, {
+    method: opts.method,
     headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body: opts.body,
   });
 
   if (res.status === 204) return undefined as T;
@@ -121,14 +134,43 @@ async function request<T>(
   }
 
   if (!res.ok) {
-    const p = (data ?? {}) as { title?: string; detail?: string };
+    const p = (data ?? {}) as {
+      title?: string;
+      detail?: string;
+      violations?: ProfileViolation[];
+    };
     throw new ApiError(
       res.status,
       p.title ?? res.statusText,
-      p.detail ?? (typeof data === "string" ? data : "")
+      p.detail ?? (typeof data === "string" ? data : ""),
+      p.violations
     );
   }
   return data as T;
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown
+): Promise<T> {
+  return send<T>({
+    method,
+    path,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    contentType: body !== undefined ? "application/json" : undefined,
+  });
+}
+
+// requestRaw posts a raw string body with an explicit content type and parses
+// responses identically to request(). Used for text/yaml profile imports.
+async function requestRaw<T>(
+  method: string,
+  path: string,
+  contentType: string,
+  raw: string
+): Promise<T> {
+  return send<T>({ method, path, body: raw, contentType });
 }
 
 function items<T>(r: ListResponse<T>): T[] {
@@ -230,6 +272,7 @@ export const api = {
         contact_ids?: string[];
         template_id?: string;
         sending_profile_id?: string;
+        app_profile_id?: string;
         landing_url?: string;
       }
     ) => request<{ status: string; recipients: number }>(
@@ -257,6 +300,37 @@ export const api = {
       downloadFile(`/campaigns/${id}/report.csv`, `campaign-${id}.csv`),
     reportPdf: (id: string, bucket: "hour" | "day" = "day") =>
       downloadFile(`/campaigns/${id}/report.pdf?bucket=${bucket}`, `campaign-${id}.pdf`),
+
+    // M5/M12/M14c AiTM proxy lifecycle. start optionally carries expose_host
+    // (shared public HTTPS front, tenant-verified domain); reload swaps the
+    // live instance for one compiled from the campaign's CURRENT bound
+    // profile — explicit operator action, same port/exposure preserved.
+    proxy: {
+      start: (id: string, exposeHost?: string) =>
+        request<ProxyStatus>(
+          "POST",
+          `/campaigns/${id}/proxy/start`,
+          exposeHost ? { expose_host: exposeHost } : undefined
+        ),
+      stop: (id: string) =>
+        request<ProxyStatus>("POST", `/campaigns/${id}/proxy/stop`),
+      status: (id: string) =>
+        request<ProxyStatus>("GET", `/campaigns/${id}/proxy/status`),
+      reload: (id: string) =>
+        request<ProxyStatus>("POST", `/campaigns/${id}/proxy/reload`),
+    },
+
+    // M12 (ADR-0003) captured-session surface: metadata-only list; plaintext
+    // cookie values leave the vault exclusively through the audited export.
+    sessions: {
+      list: (id: string) =>
+        request<SessionList>("GET", `/campaigns/${id}/sessions`),
+      exportNetscape: (id: string) =>
+        downloadFile(
+          `/campaigns/${id}/sessions/export?format=netscape`,
+          `sessions-${id}.txt`
+        ),
+    },
   },
 
   templates: {
@@ -278,6 +352,21 @@ export const api = {
     create: (b: Record<string, unknown>) =>
       request<SendingProfile>("POST", "/sending-profiles", b),
     remove: (id: string) => request<void>("DELETE", `/sending-profiles/${id}`),
+  },
+
+  // M10b application profiles ("phishlets") — NOT the sending profiles above
+  // (those keep the /sending-profiles paths). Create goes through the raw
+  // text/yaml import; update takes the JSON {spec_yaml} envelope. Rejected
+  // documents surface their VALIDATION.md rule IDs via ApiError.violations.
+  appProfiles: {
+    list: () =>
+      request<ListResponse<AppProfile>>("GET", "/profiles").then(items),
+    get: (id: string) => request<AppProfile>("GET", `/profiles/${id}`),
+    importYAML: (yaml: string) =>
+      requestRaw<AppProfile>("POST", "/profiles/import", "text/yaml", yaml),
+    update: (id: string, specYAML: string) =>
+      request<AppProfile>("PUT", `/profiles/${id}`, { spec_yaml: specYAML }),
+    remove: (id: string) => request<void>("DELETE", `/profiles/${id}`),
   },
 
   engagements: {

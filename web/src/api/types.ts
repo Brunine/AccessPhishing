@@ -445,6 +445,69 @@ export interface CreatedAPIKey {
   token: string;
 }
 
+// M10b application profile ("phishlet"): the validated YAML contract one AiTM
+// proxy serves a target login surface from. spec is the canonical JSON form of
+// the last validated YAML document (the checksum basis) — the original YAML is
+// not retained, the console renders it back from spec for editing.
+export interface AppProfile {
+  id: string;
+  tenant_id: string;
+  name: string;
+  version: number;
+  spec: Record<string, unknown>;
+  checksum: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// One VALIDATION.md rule failure carried on a profile import/update rejection
+// (400 problem body with a violations array).
+export interface ProfileViolation {
+  id: string;
+  severity: string;
+  message: string;
+  path?: string;
+}
+
+// M5/M12/M14c AiTM proxy running state. running=false omits the rest;
+// profile_id/version/checksum are stamped from the M10b profile row the
+// snapshot was compiled from. profile_stale is status-endpoint-only and
+// reports bound-profile drift (checksum/version) since compile.
+export interface ProxyStatus {
+  running: boolean;
+  addr?: string;
+  port?: number;
+  started_at?: string;
+  upstream?: string;
+  clone_snapshot_hash?: string;
+  clone_generated_at?: string;
+  upstream_fetch_ok?: boolean;
+  exposed_host?: string;
+  front_addr?: string;
+  profile_id?: string;
+  profile_version?: number;
+  profile_checksum?: string;
+  profile_stale?: boolean;
+}
+
+// M12 (ADR-0003): metadata-only captured session. Cookie VALUES never appear
+// here — plaintext leaves the vault exclusively through the audited
+// /sessions/export?format=netscape download.
+export interface SessionSummary {
+  id: string;
+  recipient_id: string;
+  contact_id?: string;
+  host?: string;
+  cookie_names: string[];
+  captured_at: string;
+}
+
+export interface SessionList {
+  campaign_id: string;
+  sessions: SessionSummary[];
+}
+
 export interface ListResponse<T> {
   items: T[];
   limit?: number;

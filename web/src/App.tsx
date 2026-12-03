@@ -13,6 +13,7 @@ import Engagements from "./pages/Engagements";
 import Domains from "./pages/Domains";
 import Templates from "./pages/Templates";
 import SendingProfiles from "./pages/SendingProfiles";
+import AppProfiles from "./pages/AppProfiles";
 import Approvals from "./pages/Approvals";
 import Activity from "./pages/Activity";
 import Recon from "./pages/Recon";
@@ -40,6 +41,7 @@ export default function App() {
         <Route path="/contacts" element={<Contacts />} />
         <Route path="/templates" element={<Templates />} />
         <Route path="/sending-profiles" element={<SendingProfiles />} />
+        <Route path="/profiles" element={<AppProfiles />} />
         <Route path="/approvals" element={<Approvals />} />
         <Route path="/activity" element={<Activity />} />
         <Route path="/recon" element={<Recon />} />
