@@ -154,6 +154,7 @@ func main() {
 	apiServer := api.NewServer(api.Deps{
 		Pool:                  pool,
 		BaseURL:               cfg.BaseURL,
+		PublicLinkHost:        cfg.PublicLinkHost,
 		Cipher:                cipher,
 		Enqueuer:              enqueuer,
 		LLM:                   llmClient,

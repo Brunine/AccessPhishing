@@ -47,7 +47,7 @@ func (s *Server) campaignQRCodes(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]map[string]any, 0, len(recs))
 	for _, rec := range recs {
-		clickURL := s.baseURL + "/t/" + rec.Token
+		clickURL := s.linkBaseURL() + "/t/" + rec.Token
 		png, err := qr.PNG(clickURL, s.qrSize, s.qrECLevel)
 		if err != nil {
 			httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "render qr code")

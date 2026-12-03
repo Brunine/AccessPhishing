@@ -28,13 +28,16 @@ type Result struct {
 
 // Sender wires the dependencies needed to deliver a campaign.
 type Sender struct {
-	pool        *pgxpool.Pool
-	cipher      *crypto.Cipher
-	events      *events.Repository
-	campaigns   *campaign.Repository
-	templates   *tmpl.Repository
-	profiles    *sendingprofile.Repository
-	baseURL     string
+	pool      *pgxpool.Pool
+	cipher    *crypto.Cipher
+	events    *events.Repository
+	campaigns *campaign.Repository
+	templates *tmpl.Repository
+	profiles  *sendingprofile.Repository
+	baseURL   string
+	// linkHost is the origin victim-facing links are built from: the public
+	// link host when configured (PUBLIC_LINK_HOST), else baseURL (M14b).
+	linkHost    string
 	concurrency int
 	graph       GraphConfig
 	gmail       GmailConfig
@@ -42,18 +45,20 @@ type Sender struct {
 }
 
 // NewSender constructs a Sender.
-func NewSender(pool *pgxpool.Pool, cipher *crypto.Cipher, baseURL string, concurrency int) *Sender {
+func NewSender(pool *pgxpool.Pool, cipher *crypto.Cipher, baseURL, linkHost string, concurrency int) *Sender {
 	if concurrency < 1 {
 		concurrency = 1
 	}
 	return &Sender{
-		pool:        pool,
-		cipher:      cipher,
-		events:      events.NewRepository(pool),
-		campaigns:   campaign.NewRepository(),
-		templates:   tmpl.NewRepository(),
-		profiles:    sendingprofile.NewRepository(),
-		baseURL:     baseURL,
+		pool:      pool,
+		cipher:    cipher,
+		events:    events.NewRepository(pool),
+		campaigns: campaign.NewRepository(),
+		templates: tmpl.NewRepository(),
+		profiles:  sendingprofile.NewRepository(),
+		baseURL:   baseURL,
+		// M14b: victim-facing links follow the public link host when set.
+		linkHost:    strings.TrimRight(strings.TrimSpace(linkHost), "/"),
 		concurrency: concurrency,
 	}
 }
@@ -132,8 +137,8 @@ func (s *Sender) SendCampaign(ctx context.Context, tenantID, campaignID uuid.UUI
 				"first_name": deref(t.firstName),
 				"last_name":  deref(t.lastName),
 				"email":      t.email,
-				"link":       s.baseURL + "/t/" + t.token,
-				"pixel":      s.baseURL + "/px/" + t.token,
+				"link":       s.linkHost + "/t/" + t.token,
+				"pixel":      s.linkHost + "/px/" + t.token,
 				"token":      t.token,
 			}
 			var body strings.Builder

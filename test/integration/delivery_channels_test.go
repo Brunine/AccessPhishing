@@ -105,7 +105,7 @@ func TestDeliveryChannelsAndBounce(t *testing.T) {
 	cip, _ := crypto.New(strings.Repeat("ab", 32))
 	// No UseGraph() -> no tenant/client/secret config; token fetch fails before
 	// any network call, so every send fails gracefully.
-	res, err := delivery.NewSender(pool, cip, "http://base.local", 4).SendCampaign(ctx, tn.ID, camp1.ID)
+	res, err := delivery.NewSender(pool, cip, "http://base.local", "", 4).SendCampaign(ctx, tn.ID, camp1.ID)
 	if err != nil {
 		t.Fatalf("graph send returned hard error (want graceful per-recipient failure): %v", err)
 	}

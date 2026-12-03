@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -11,10 +12,16 @@ import (
 
 // Config holds process-wide settings resolved at startup.
 type Config struct {
-	APIAddr           string
-	DatabaseURL       string
-	RedisAddr         string
-	BaseURL           string
+	APIAddr     string
+	DatabaseURL string
+	RedisAddr   string
+	BaseURL     string
+	// PublicLinkHost overrides the origin victim-facing tracking links are
+	// built from (M14b, PUBLIC_LINK_HOST): click_url, pixel_url, QR click URLs
+	// and delivery-email links. Empty keeps the historical BASE_URL origin;
+	// engine callback URLs intentionally stay on BASE_URL. Loaded as an
+	// absolute origin (validated in Load) with any trailing slash trimmed.
+	PublicLinkHost    string
 	ArtifactEncKey    string
 	SendConcurrency   int
 	LLMBaseURL        string
@@ -140,6 +147,7 @@ func Load() (Config, error) {
 		DatabaseURL:       os.Getenv("DATABASE_URL"),
 		RedisAddr:         getenv("REDIS_ADDR", "localhost:6379"),
 		BaseURL:           getenv("BASE_URL", "http://localhost:8080"),
+		PublicLinkHost:    os.Getenv("PUBLIC_LINK_HOST"),
 		ArtifactEncKey:    os.Getenv("ARTIFACT_ENC_KEY"),
 		SendConcurrency:   getenvInt("SEND_CONCURRENCY", 10),
 		LLMBaseURL:        os.Getenv("LLM_BASE_URL"),
@@ -215,6 +223,19 @@ func Load() (Config, error) {
 	c.CloudflareAPIToken = os.Getenv("CLOUDFLARE_API_TOKEN")
 	c.ACMEContact = getenvList("ACME_CONTACT")
 	c.AITMFrontIP = strings.TrimSpace(os.Getenv("AITMPROXY_FRONT_IP"))
+
+	// PUBLIC_LINK_HOST (M14b): optional override for victim-facing tracking
+	// links. When set it must be an absolute origin (scheme + host, e.g.
+	// https://links.example.com) so the built links are usable; a trailing
+	// slash is trimmed for stable concatenation.
+	if c.PublicLinkHost = strings.TrimSpace(c.PublicLinkHost); c.PublicLinkHost != "" {
+		u, err := url.Parse(c.PublicLinkHost)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return Config{}, fmt.Errorf("config: PUBLIC_LINK_HOST must be an absolute origin (e.g. https://links.example.com)")
+		}
+		c.PublicLinkHost = strings.TrimRight(c.PublicLinkHost, "/")
+	}
+
 	if c.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("config: DATABASE_URL is required")
 	}

@@ -55,7 +55,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	sender := delivery.NewSender(pool, cipher, cfg.BaseURL, cfg.SendConcurrency)
+	sender := delivery.NewSender(pool, cipher, cfg.BaseURL, cfg.PublicLinkHost, cfg.SendConcurrency)
 	sender.UseGraph(delivery.GraphConfig{
 		LoginBaseURL: cfg.LoginBaseURL,
 		GraphBaseURL: cfg.GraphBaseURL,

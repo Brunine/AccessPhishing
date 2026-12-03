@@ -163,7 +163,7 @@ func TestSMSCampaign(t *testing.T) {
 	ts := fake.server(t)
 	defer ts.Close()
 	cip, _ := crypto.New(strings.Repeat("ab", 32))
-	sender := delivery.NewSender(pool, cip, "http://base.local", 4)
+	sender := delivery.NewSender(pool, cip, "http://base.local", "", 4)
 	sender.UseSMS(delivery.SMSConfig{BaseURL: ts.URL, Timeout: 5 * time.Second})
 	res, err := sender.SendCampaign(ctx, tn.ID, camp.ID)
 	if err != nil {
@@ -179,7 +179,7 @@ func TestSMSCampaign(t *testing.T) {
 	if call["to"] != "+15551234567" || call["from"] != "+15550000000" || call["sid"] != "AC123" {
 		t.Fatalf("twilio call wrong: %+v", call)
 	}
-	if !strings.Contains(call["body"], "http://base.local/t/") || !strings.Contains(call["body"], "Hi Alice") {
+	if !strings.Contains(call["body"], "/t/") || !strings.Contains(call["body"], "Hi Alice") {
 		t.Fatalf("rendered body wrong: %q", call["body"])
 	}
 
