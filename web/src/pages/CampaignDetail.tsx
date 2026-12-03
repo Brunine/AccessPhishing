@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { Approval, Campaign } from "../api/types";
+import type { Approval, Campaign, ProxyStatus } from "../api/types";
+import { useSession } from "../auth";
 import { useAsync } from "../hooks";
 import { FunnelChart, TimelineChart } from "../components/charts";
 import {
@@ -64,11 +65,13 @@ function LaunchForm({
   const groups = useAsync(() => api.groups.list());
   const templates = useAsync(() => api.templates.list());
   const profiles = useAsync(() => api.profiles.list());
+  const appProfiles = useAsync(() => api.appProfiles.list());
   const engagements = useAsync(() => api.engagements.list());
 
   const [groupId, setGroupId] = useState("");
   const [templateId, setTemplateId] = useState("");
   const [profileId, setProfileId] = useState("");
+  const [appProfileId, setAppProfileId] = useState("");
   const [engagementId, setEngagementId] = useState(campaign.engagement_id ?? "");
   const [landing, setLanding] = useState("");
   const [busy, setBusy] = useState(false);
@@ -89,9 +92,12 @@ function LaunchForm({
       await api.campaigns.launch(campaign.id, {
         group_id: groupId || undefined,
         // QR campaigns carry no email template / sending profile — the operator
-        // distributes the generated QR codes manually.
+        // distributes the generated QR codes manually. An application profile
+        // binding is channel-independent: it is what allows an AiTM proxy to
+        // be started on the campaign afterwards.
         template_id: isQR ? undefined : templateId || undefined,
         sending_profile_id: isQR ? undefined : profileId || undefined,
+        app_profile_id: appProfileId || undefined,
         landing_url: landing || undefined,
       });
       onLaunched();
@@ -174,6 +180,20 @@ function LaunchForm({
           </Field>
         </div>
       )}
+
+      <Field
+        label="Application profile (AiTM proxy)"
+        hint="Optional — binds an M10b profile (phishlet) so an AiTM proxy can be started on the campaign page after launch. Runtime-supported: form/basic auth, none/totp_field MFA."
+      >
+        <select className="input" value={appProfileId} onChange={(e) => setAppProfileId(e.target.value)}>
+          <option value="">None — classic landing redirect</option>
+          {(appProfiles.data ?? []).map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name} (v{p.version})
+            </option>
+          ))}
+        </select>
+      </Field>
 
       <Field label="Landing URL (optional)" hint="Where /t/{token} redirects on click.">
         <input className="input" value={landing} onChange={(e) => setLanding(e.target.value)} placeholder="https://portal.example.test/login" />
@@ -457,6 +477,8 @@ function LaunchedView({ campaign }: { campaign: Campaign }) {
         )}
       </div>
 
+      <ProxyPanel campaignId={campaign.id} />
+
       {isQR && <QRPanel campaignId={campaign.id} />}
 
       {!isQR && showLinks && (
@@ -487,6 +509,8 @@ function LaunchedView({ campaign }: { campaign: Campaign }) {
           )}
         </div>
       )}
+
+      <SessionsPanel campaignId={campaign.id} />
 
       <div>
         <div className="mb-3 flex items-center justify-between">
@@ -524,6 +548,334 @@ function LaunchedView({ campaign }: { campaign: Campaign }) {
           </Table>
         )}
       </div>
+    </div>
+  );
+}
+
+// ProxyPanel drives the campaign's AiTM proxy lifecycle (M5/M12/M14c): start
+// (optionally through the shared public HTTPS front), stop, and the explicit
+// operator-triggered hot reload. Status auto-refreshes every 15s when opted
+// in; profile_stale reports bound-profile drift — the proxy keeps serving its
+// frozen snapshot until the operator hits Reload.
+function ProxyPanel({ campaignId }: { campaignId: string }) {
+  const { isOperator } = useSession();
+  const status = useAsync(
+    () => api.campaigns.proxy.status(campaignId),
+    [campaignId]
+  );
+  const [exposeHost, setExposeHost] = useState("");
+  const [busy, setBusy] = useState<null | "start" | "stop" | "reload">(null);
+  const [err, setErr] = useState<unknown>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [auto, setAuto] = useState(false);
+
+  // Bounded 15s poll (opt-in). status.reload is stable (useAsync).
+  useEffect(() => {
+    if (!auto) return;
+    const t = setInterval(() => status.reload(), 15000);
+    return () => clearInterval(t);
+  }, [auto, status.reload]);
+
+  async function act(kind: "start" | "stop" | "reload") {
+    setErr(null);
+    setMsg(null);
+    setBusy(kind);
+    try {
+      let res: ProxyStatus | undefined;
+      if (kind === "start") {
+        res = await api.campaigns.proxy.start(
+          campaignId,
+          exposeHost.trim() || undefined
+        );
+      } else if (kind === "stop") {
+        res = await api.campaigns.proxy.stop(campaignId);
+      } else {
+        res = await api.campaigns.proxy.reload(campaignId);
+      }
+      if (kind === "stop") {
+        setMsg("Proxy stopped.");
+      } else if (res) {
+        setMsg(
+          kind === "start"
+            ? `Proxy running on ${res.addr}${
+                res.exposed_host
+                  ? ` — public front: ${res.front_addr} → ${res.exposed_host}`
+                  : ""
+              }.`
+            : `Proxy reloaded — now serving the current bound profile (v${
+                res.profile_version ?? "?"
+              }).`
+        );
+      }
+      setExposeHost("");
+      status.reload();
+    } catch (e) {
+      setErr(e);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const s = status.data;
+
+  return (
+    <div className="card">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-slate-200">AiTM proxy</h2>
+        <div className="flex items-center gap-3 text-xs">
+          <label className="flex items-center gap-1 text-slate-400">
+            <input
+              type="checkbox"
+              checked={auto}
+              onChange={(e) => setAuto(e.target.checked)}
+            />
+            auto 15s
+          </label>
+          <button
+            className="text-slate-400 hover:text-slate-200"
+            onClick={() => status.reload()}
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      <p className="mb-4 text-xs text-slate-500">
+        Serves the campaign's bound application profile as an in-process
+        reverse proxy that captures credentials and session cookies, then
+        forwards upstream. Start/stop/reload are audited (campaign.proxy.*);
+        reload is the explicit M14c hot swap — never automatic, same listener.
+      </p>
+
+      <ErrorBanner error={status.error} />
+      <ErrorBanner error={err} />
+      {msg && (
+        <div className="mb-4 rounded-md border border-emerald-900 bg-emerald-950/40 px-3 py-2 text-sm text-emerald-200">
+          {msg}
+        </div>
+      )}
+
+      {status.loading && !s ? (
+        <Spinner />
+      ) : s && s.running ? (
+        <div className="space-y-4">
+          {s.profile_stale && (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-amber-800 bg-amber-950/40 px-3 py-2 text-sm text-amber-200">
+              <span>
+                Profile drift: the bound profile changed since this snapshot
+                was compiled. The proxy is still serving the frozen snapshot —
+                reload to swap it under the same listener.
+              </span>
+              <button
+                className="btn-primary"
+                onClick={() => act("reload")}
+                disabled={busy !== null || !isOperator}
+              >
+                {busy === "reload" ? "Reloading…" : "Reload now"}
+              </button>
+            </div>
+          )}
+
+          <div className="grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2">
+            {([
+              ["Listener", s.addr],
+              ["Port", s.port != null ? String(s.port) : undefined],
+              ["Upstream", s.upstream],
+              [
+                "Public front",
+                s.exposed_host
+                  ? `${s.exposed_host} (${s.front_addr ?? "front"})`
+                  : undefined,
+              ],
+              ["Started", s.started_at ? timeago(s.started_at) : undefined],
+              [
+                "Upstream fetch",
+                s.upstream_fetch_ok === false
+                  ? "failed at start"
+                  : s.upstream_fetch_ok
+                  ? "ok"
+                  : undefined,
+              ],
+              ["Clone hash", s.clone_snapshot_hash],
+              [
+                "Profile",
+                s.profile_id
+                  ? `v${s.profile_version} · ${
+                      s.profile_checksum?.slice(0, 12) ?? ""
+                    }…`
+                  : undefined,
+              ],
+            ] as [string, string | undefined][])
+              .filter(([, v]) => v !== undefined)
+              .map(([k, v]) => (
+                <div key={k} className="flex items-baseline gap-2">
+                  <span className="w-28 shrink-0 text-xs uppercase tracking-wide text-slate-500">
+                    {k}
+                  </span>
+                  <span className="break-all font-mono text-xs text-slate-300">
+                    {v}
+                  </span>
+                </div>
+              ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              className="btn-primary"
+              onClick={() => act("reload")}
+              disabled={busy !== null || !isOperator}
+            >
+              {busy === "reload" ? "Reloading…" : "Reload profile"}
+            </button>
+            <button
+              className="btn-ghost"
+              onClick={() => act("stop")}
+              disabled={busy !== null || !isOperator}
+            >
+              {busy === "stop" ? "Stopping…" : "Stop proxy"}
+            </button>
+            {!isOperator && (
+              <span className="text-xs text-slate-500">
+                Operator role required.
+              </span>
+            )}
+          </div>
+        </div>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            act("start");
+          }}
+          className="space-y-3"
+        >
+          <Field
+            label="Public hostname (optional)"
+            hint="Serve the proxy through the shared public HTTPS front. Must be (a subdomain of) a tenant-owned verified domain, and the front must be configured — otherwise leave blank for the local listener."
+          >
+            <input
+              className="input"
+              value={exposeHost}
+              onChange={(e) => setExposeHost(e.target.value)}
+              placeholder="login.acme.com"
+              disabled={!isOperator}
+            />
+          </Field>
+          <div className="flex flex-wrap items-center gap-3">
+            <button className="btn-primary" disabled={busy !== null || !isOperator}>
+              {busy === "start" ? "Starting…" : "Start proxy"}
+            </button>
+            {!isOperator && (
+              <span className="text-xs text-slate-500">
+                Operator role required.
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-500">
+            Fails closed: the campaign must sit on an authorized, unexpired
+            engagement and be bound to a runtime-supported profile (form/basic
+            auth, none/totp_field MFA); a start without a bound profile is
+            refused (409). If the bound profile drifted, start compiles the
+            CURRENT version — then reload applies spec edits to a live proxy.
+          </p>
+        </form>
+      )}
+    </div>
+  );
+}
+
+// SessionsPanel lists the campaign's captured AiTM sessions — metadata only
+// (M12, ADR-0003): cookie names, upstream host, capture time. Cookie VALUES
+// leave the vault exclusively through the audited Netscape jar export.
+function SessionsPanel({ campaignId }: { campaignId: string }) {
+  const { isOperator } = useSession();
+  const sessions = useAsync(
+    () => api.campaigns.sessions.list(campaignId),
+    [campaignId]
+  );
+  const [downloading, setDownloading] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+
+  async function exportJar() {
+    setErr(null);
+    setDownloading(true);
+    try {
+      await api.campaigns.sessions.exportNetscape(campaignId);
+    } catch (e) {
+      setErr(e);
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  const list = sessions.data?.sessions ?? [];
+
+  return (
+    <div className="card">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-slate-200">
+          Captured AiTM sessions
+        </h2>
+        <div className="flex items-center gap-3 text-xs">
+          <button
+            className="text-slate-400 hover:text-slate-200"
+            onClick={() => sessions.reload()}
+          >
+            Refresh
+          </button>
+          <button
+            className="btn-ghost px-2 py-1"
+            onClick={exportJar}
+            disabled={downloading || !isOperator}
+          >
+            {downloading ? "…" : "Export Netscape jar"}
+          </button>
+        </div>
+      </div>
+
+      <p className="mb-4 text-xs text-slate-500">
+        Metadata only — cookie names, upstream host, capture time. Cookie
+        values are stored AES-256-GCM encrypted and leave the vault exclusively
+        through the export (campaign.sessions.export, audited before release) —
+        handle it under the engagement's authorization.
+      </p>
+
+      <ErrorBanner error={sessions.error} />
+      <ErrorBanner error={err} />
+
+      {sessions.loading ? (
+        <Spinner />
+      ) : list.length === 0 ? (
+        <Empty>No sessions captured yet.</Empty>
+      ) : (
+        <Table
+          head={
+            <tr>
+              <th className="th">Captured</th>
+              <th className="th">Host</th>
+              <th className="th">Cookie names</th>
+              <th className="th">Recipient</th>
+            </tr>
+          }
+        >
+          {list.map((ses) => (
+            <tr key={ses.id}>
+              <td className="td text-slate-400">{timeago(ses.captured_at)}</td>
+              <td className="td font-mono text-xs text-slate-300">
+                {ses.host || "—"}
+              </td>
+              <td className="td font-mono text-xs text-slate-300">
+                {ses.cookie_names.length === 0
+                  ? "—"
+                  : ses.cookie_names.join(", ")}
+              </td>
+              <td className="td font-mono text-xs" title={ses.recipient_id}>
+                <span className="text-slate-400">{ses.recipient_id.slice(0, 8)}…</span>
+              </td>
+            </tr>
+          ))}
+        </Table>
+      )}
     </div>
   );
 }

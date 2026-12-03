@@ -11,6 +11,7 @@ const NAV = [
   { to: "/contacts", label: "Contacts" },
   { to: "/templates", label: "Templates" },
   { to: "/sending-profiles", label: "Sending Profiles" },
+  { to: "/profiles", label: "App Profiles" },
   { to: "/approvals", label: "Approvals" },
   { to: "/recon", label: "Recon" },
   { to: "/activity", label: "Activity" },
