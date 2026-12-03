@@ -8,11 +8,16 @@ rewrite a superseded one — mark it `Superseded by ADR-NNNN` instead.
 
 ## ADR-0001 — Application profiles are file-defined, DB-backed, explicit-capture (M10b)
 
-**Status:** Accepted — 2026-11-24. Implementation landed since this record was
-written: the Phase 3 profiles runtime (PR #10) and M5 proxy consumption of
-compiled profiles (PR #11). Per-request profile re-resolution remains the open
-question — the proxy compiles a snapshot at proxy start (see CLAUDE.md PROJECT
-STATE, known debt).
+**Status:** Accepted — 2026-11-24. Resolved (M14c) — per-request profile
+re-resolution is implemented as an explicit operator-triggered hot reload
+("finish with reload"): `POST /campaigns/{id}/proxy/reload` (0.25.0) rebuilds
+the instance through the full start path (fail closed) and swaps it under the
+running listener — same port, front route and exposure; `profile_stale` on
+`GET /campaigns/{id}/proxy/status` surfaces drift; reload is audited
+(`campaign.proxy.reload`) and is never fired automatically by a profile
+update. Implementation landed since this record was written: the Phase 3
+profiles runtime (PR #10), M5 proxy consumption of compiled profiles (PR #11),
+and the M14c reload.
 
 ### Context
 
