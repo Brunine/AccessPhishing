@@ -31,6 +31,34 @@ services:
     restart: unless-stopped
     # Internal only — never publish 5432 in production.
 
+  # Scheduled DB backups (M13e): pg_dump -Fc into a bind-mounted host dir with
+  # rotation. Runs continuously with the stack; the manual/pre-upgrade backup
+  # is the same service in one-shot mode:
+  #   docker compose -f deploy/docker-compose.prod.yml --env-file .env run --rm -e PF_BACKUP_ONCE=1 backup
+  # Disable the schedule: `up -d --scale backup=0`. See deploy/README.md
+  # "Backups" — a dump contains capture-vault ciphertext, keep ARTIFACT_ENC_KEY
+  # away from the dump directory.
+  backup:
+    image: postgres:16-alpine
+    # Mounted from the host: invoke via /bin/sh explicitly (Windows bind
+    # mounts carry no exec bit).
+    entrypoint: ["/bin/sh", "/usr/local/bin/run.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: phishforge
+      PGDATABASE: phishforge
+      PGPASSWORD: ${PF_DB_PASSWORD:?set PF_DB_PASSWORD in .env}
+      PF_BACKUP_DIR: /backups
+      PF_BACKUP_INTERVAL: ${PF_BACKUP_INTERVAL:-86400}
+      PF_BACKUP_KEEP: ${PF_BACKUP_KEEP:-14}
+    volumes:
+      - ./backup/run.sh:/usr/local/bin/run.sh:ro
+      - ${PF_BACKUP_HOST_DIR:-../backups}:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   redis:
     image: redis:7-alpine
     # AOF persistence: the Asynq queue survives a redis restart.
