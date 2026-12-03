@@ -169,7 +169,10 @@ func (s *Server) startCampaignProxy(w http.ResponseWriter, r *http.Request) {
 		httpx.Problem(w, r, http.StatusInternalServerError, "internal error", "decode profile spec")
 		return
 	}
-	inst, err := aitmproxy.NewInstance(spec, s, nil)
+	// M14b: mount the public tracking routes (/t/, /px/) on the proxy host too,
+	// so victim-facing links can point at the same origin victims visit. The
+	// handler carries the same per-IP rate limit as the panel-host group.
+	inst, err := aitmproxy.NewInstance(spec, s, nil, s.PublicTrackingHandler())
 	if err != nil {
 		httpx.Problem(w, r, http.StatusConflict, "conflict", "profile could not be compiled for serving: "+err.Error())
 		return
