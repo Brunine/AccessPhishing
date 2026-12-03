@@ -63,9 +63,9 @@ concise. Tables for tradeoffs, code blocks for everything executable.
 - [x] M12 Evilginx-parity core (PR #17: full-capture vault + audited Netscape
       export + purge job, phishlet SCHEMA v2 — sub_filters/token_capture/up to
       8 hosts, public HTTPS front + ACME DNS-01 inventory-gated exposure)
-- [~] M13 PaaS production layer (M13a production compose stack DONE — PR #18;
+- [x] M13 PaaS production layer (M13a production compose stack DONE — PR #18;
       M13b provisioning automation DONE — PR #20; M13c DNS automation DONE —
-      PR #21; M13d quotas DONE; open: M13e backup/upgrade automation)
+      PR #21; M13d quotas DONE — PR #22; M13e backup/upgrade automation DONE)
 - [ ] M14 Productization (UI for proxies/phishlets/sessions, doc cleanup,
       deferred-item sweep: M9c/M9d revive-or-cut, ADR-0001, Gmail/IMAP
       finish-or-cut)
@@ -78,23 +78,40 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 - API: /api/v1/*, JSON, RFC 7807 problem+json errors.
 - Every new endpoint: RBAC middleware + audit log entry.
 
-## PROJECT STATE (updated 2026-12-02)
+## PROJECT STATE (updated 2026-12-03)
 
 ### Facts
-- main HEAD: 830cd39 (Merge PR #21, M13c DNS automation). Migrations head: 0025
-  (tenant_quotas, M13d) — next is 0026. OpenAPI: 0.24.0 — next bump reserved for
-  M13e / M14. (Before the M13d branch: 830cd39 / migrations 0024 / OpenAPI
-  0.23.0.)
+- main HEAD: c6490dc (Merge PR #22, M13d quotas). Migrations head: 0025
+  (tenant_quotas, M13d) — next is 0026. OpenAPI: 0.24.0 — M13e is deploy-only
+  (no API change) and skipped the bump, per M13a precedent; the next bump is
+  reserved for M14. (Before the M13d branch: 830cd39 / migrations 0024 /
+  OpenAPI 0.23.0.)
 - ADRs: 0001 (app profiles file-defined/DB-backed; per-request re-resolution
   open), 0002 (domain expiry = scheduled roll), 0003 (full-capture vault
   reverses the names-only ingest boundary), 0004 (public exposure = shared
   SNI front, inventory-gated hostnames), 0005 (tenant provisioning is
   API-atomic; first tenant stays DB-direct), 0006 (DNS automation is
-  bring-your-own-credential with a platform fallback). M13d adds no ADR.
+  bring-your-own-credential with a platform fallback). M13d/M13e add no ADR.
 - Production deploy stack: deploy/docker-compose.prod.yml + Caddy edge +
-  one-shot migrate runner; ops docs in deploy/README.md.
+  one-shot migrate runner + scheduled backup sidecar; ops docs in
+  deploy/README.md, upgrade notes in docs/UPGRADES.md.
 
 ### Completed (recent, newest first)
+- M13e backup/upgrade automation (branch feat/m13e-backup-upgrade): `backup`
+  sidecar service in the prod compose (postgres:16-alpine, bind-mounted
+  deploy/backup/run.sh — pg_dump -Fc every PF_BACKUP_INTERVAL s, keeps newest
+  PF_BACKUP_KEEP, .part-file staging + rotation, one-shot mode for the
+  mandatory pre-upgrade backup; disable via --scale backup=0). DB-only scope:
+  redisdata/pfdata/caddydata deliberately not backed up (documented).
+  deploy/restore.sh drill: restores a dump into a throwaway DB and checks
+  golang-migrate version == migrations head + not dirty + table/row counts;
+  executed for real against the dev container (dump produced by the sidecar
+  script inside the real postgres:16-alpine image; corrupt-dump negative
+  control fails loudly). docs/UPGRADES.md: upgrade procedure + rollback +
+  per-version notes (0.21.0→0.24.0). PF_BACKUP_* documented in
+  .env.prod.example + README. *.sh text eol=lf added to .gitattributes
+  (bind-mounted scripts must stay LF). No API change, no OpenAPI bump, no
+  migration, no ADR.
 - M13d per-tenant resource quotas (branch feat/m13d-quotas): migration 0025
   tenant_quotas (PK(tenant_id, resource), CHECK-constrained 13-resource enum,
   limit_value >= 0, updated_at trigger; NO auto-provision — absent row =
@@ -166,13 +183,15 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   normalization; the committed files are normalized).
 
 ### Next milestone
-- M13e — backup/upgrade automation (the last open M13 slice; M13a–M13d are
-  done). Then the M13 layer is complete.
+- M14 — productization (the finish line): UI for proxies/phishlets/sessions,
+  doc cleanup, deferred-item sweep (M9c/M9d revive-or-cut, ADR-0001
+  finish-or-cut, Gmail/IMAP finish-or-cut). The M13 layer is complete
+  (M13a–M13e all done).
 - M13d quotas shipped report-only (PF_QUOTAS_ENFORCE default false); flipping a
   deployment to enforcement and seeding per-tenant caps is an ops decision, not
   more code. Known guard seams: recipients are capped via a launch-time freeze
   check (not batch-size aware), and the api_keys path guards on the pool (no
   cross-statement advisory lock), so its concurrent-double-create protection is
   best-effort unlike the in-tx paths.
-- After M13: M14 productization (UI for proxies/phishlets/sessions,
-  deferred-item sweep, doc cleanup).
+- M13e backups cover the DB only (redisdata/pfdata/caddydata excluded by
+  design); extending coverage is an M14 decision if pfdata evidence matters.

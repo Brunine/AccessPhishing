@@ -20,6 +20,7 @@ application services.
 | Service    | Image source                  | Notes                                                    |
 |------------|-------------------------------|----------------------------------------------------------|
 | postgres   | `postgres:16-alpine`          | named volume `pgdata`; internal only                     |
+| backup     | `postgres:16-alpine`          | scheduled `pg_dump -Fc` to `PF_BACKUP_HOST_DIR`; one-shot mode (M13e) |
 | redis      | `redis:7-alpine`              | AOF persistence (Asynq queue survives restarts); internal |
 | migrate    | `migrate/migrate:v4.18.1`     | mounts `migrations/`, runs `up` on EVERY boot            |
 | api        | root `Dockerfile`             | Go binary, non-root, healthcheck `/api/v1/health`        |
@@ -86,24 +87,74 @@ initial admin user and the first API key in ONE transaction (OpenAPI 0.22.0).
 
 ```sh
 git pull
+docker compose -f deploy/docker-compose.prod.yml --env-file .env run --rm -e PF_BACKUP_ONCE=1 backup
 docker compose -f deploy/docker-compose.prod.yml --env-file .env up -d --build
 ```
 
-New migrations are applied by the runner before the new binaries start.
-Rollback: pin the previous commit and redeploy; schema rollbacks (`migrate
-down`) are manual and dangerous — migrations are never edited once applied.
+The one-shot backup before rebuilding is MANDATORY — confirm the dump file
+exists in `PF_BACKUP_HOST_DIR` before continuing. New migrations are applied
+by the runner before the new binaries start.
 
-## Backups (primitive; automation is a later M13 phase)
+Per-version notes (env additions, migration behavior, breaking changes,
+rollback): **docs/UPGRADES.md**. Rollback = restore the pre-upgrade dump and
+pin the previous commit (full procedure in docs/UPGRADES.md); schema
+rollbacks (`migrate down`) are manual and dangerous — migrations are never
+edited once applied.
+
+## Backups
+
+The `backup` sidecar (M13e) dumps the database automatically: every
+`PF_BACKUP_INTERVAL` seconds (default 86400 = daily) it runs `pg_dump -Fc`
+(compressed custom format) into `PF_BACKUP_HOST_DIR` (default `../backups` —
+a `backups/` directory at the repository root, git-ignored) and keeps the newest
+`PF_BACKUP_KEEP` (default 14) dumps. Logs: `docker compose logs backup`.
 
 ```sh
-docker compose -f deploy/docker-compose.prod.yml exec postgres \
-  pg_dump -U phishforge phishforge > backup_$(date +%F).sql
-# volumes: pgdata (DB), redisdata (queue), pfdata (AiTM clones/certs/engine
-# data), caddydata (edge certificates)
+# manual / pre-upgrade one-shot backup:
+docker compose -f deploy/docker-compose.prod.yml --env-file .env run --rm -e PF_BACKUP_ONCE=1 backup
+# disable the schedule (e.g. an external backup system owns this): add to `up`:
+#   --scale backup=0
 ```
 
-The capture vault stores AES-256-GCM ciphertext keyed by `ARTIFACT_ENC_KEY` —
-back up the key material separately and never commit it.
+What is backed up: the **database only** — the system of record (campaigns,
+targets, templates, capture vault, quotas, …). Deliberately NOT backed up:
+`redisdata` (the Asynq queue — transient work), `pfdata` (AiTM clones and
+engine data — rebuildable per campaign), `caddydata` (certificates re-issued
+via ACME). Extend before relying on it if any of those matter to you.
+
+SECURITY: a dump contains the capture vault's AES-256-GCM ciphertext keyed by
+`ARTIFACT_ENC_KEY` — store the key material separately (password manager /
+encrypted storage) and NEVER together with the dumps.
+
+### Proving a backup is restorable (drill)
+
+```sh
+deploy/restore.sh backups/phishforge-<ts>.dump
+# against the dev DB instead of the prod stack:
+POSTGRES_CONTAINER=phishforge-dev-postgres-1 deploy/restore.sh <dump>
+```
+
+The drill restores the dump into a throwaway database, checks the
+golang-migrate version equals the migrations head (and is not dirty), prints
+table/row counts, and drops the scratch DB (`--keep` to inspect it). Run it
+quarterly and after any change to the backup method. A corrupt dump fails
+loudly — that is the point.
+
+### Full restore into production (disaster recovery)
+
+```sh
+# Danger: replaces the live database. Take a fresh backup of current state
+# first if it is still wanted.
+docker compose -f deploy/docker-compose.prod.yml --env-file .env stop api worker
+docker compose -f deploy/docker-compose.prod.yml --env-file .env exec postgres \
+  dropdb --force -U phishforge phishforge
+docker compose -f deploy/docker-compose.prod.yml --env-file .env exec postgres \
+  createdb -U phishforge phishforge
+cat backups/phishforge-<ts>.dump | \
+  docker compose -f deploy/docker-compose.prod.yml --env-file .env exec -T postgres \
+  pg_restore -U phishforge --dbname=phishforge --no-owner --exit-on-error
+docker compose -f deploy/docker-compose.prod.yml --env-file .env up -d
+```
 
 ## Resource quotas (M13d)
 
@@ -130,9 +181,11 @@ caps first, watch usage, then flip the flag.
 - Single-host, single-replica: the in-process AiTM proxy manager and the
   engine supervisor assume one `api` instance. Multi-node/multi-replica is
   later M13 work.
-- Backup/upgrade automation (M13e) is the last open M13 phase; per-tenant
-  provisioning (M13b), DNS automation (M13c) and resource quotas (M13d, see
-  above) have landed.
+- Backup/upgrade automation (M13e) has landed: the `backup` sidecar (above),
+  the restore drill (`deploy/restore.sh`) and versioned upgrade notes
+  (`docs/UPGRADES.md`). The backup covers the database only — `redisdata` and
+  `pfdata` are deliberately excluded (see "Backups"). The M13 layer is now
+  complete.
 - Engine start/stop needs `ENGINE_BINARY_PATH` pointing at a binary inside
   the container (mount one); without it the endpoints return 503 as designed.
 - First-tenant bootstrap is an explicit opt-in step (see "First boot" below;
