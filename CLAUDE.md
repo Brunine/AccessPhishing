@@ -46,7 +46,7 @@ concise. Tables for tradeoffs, code blocks for everything executable.
 - [x] M4 Tracking (links, pixels, victim state machine webhooks)
 - [x] M5 AiTM integration (v2 reverse proxy + clone rendering, phishlet repo
       with SCHEMA v2, cookie/credential vault, public HTTPS front;
-      ADR-0001 per-request profile re-resolution still open)
+      ADR-0001 re-resolution closed by M14c reload)
 - [x] M6 LLM service (Ollama client + generate→draft→approve→promote pipeline;
       configurable prompt-template library with strict declared-variable
       validation, dry-run render, and generate-by-template)
@@ -60,16 +60,17 @@ concise. Tables for tradeoffs, code blocks for everything executable.
       sweep; BitB injects declined)
 - [x] M10 Own reverse proxy v2 (M10a engine adapter + health; M10b application
       profiles — validator, CRUD, checksum stamping, owa.yaml; per-request
-      profile re-resolution = ADR-0001, open)
+      profile re-resolution resolved by M14c)
 - [x] M12 Evilginx-parity core (PR #17: full-capture vault + audited Netscape
       export + purge job, phishlet SCHEMA v2 — sub_filters/token_capture/up to
       8 hosts, public HTTPS front + ACME DNS-01 inventory-gated exposure)
 - [x] M13 PaaS production layer (M13a production compose stack DONE — PR #18;
       M13b provisioning automation DONE — PR #20; M13c DNS automation DONE —
       PR #21; M13d quotas DONE — PR #22; M13e backup/upgrade automation DONE)
-- [ ] M14 Productization (remaining sweep: M14b BASE_URL → proxy-hostname
-      links, M14c ADR-0001 re-resolution — decided: finish with reload; then
-      UI for proxies/phishlets/sessions, doc cleanup; M14a sweep DONE)
+- [ ] M14 Productization (remaining sweep: operator UI for
+      proxies/phishlets/sessions, final doc cleanup; M14a sweep, M14b
+      proxy-host tracking routes + PUBLIC_LINK_HOST, and M14c ADR-0001
+      finish-with-reload are DONE)
 
 Victim state machine: sent → delivered → opened → clicked → creds → session_hijacked → post_exploitation
 
@@ -82,26 +83,50 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 ## PROJECT STATE (updated 2026-12-03)
 
 ### Facts
-- main HEAD: c9a792b (Merge PR #24, M14a deferred-item sweep).
-  Branch in flight: feat/m14b-proxy-links (M14b proxy tracking routes +
-  PUBLIC_LINK_HOST; commits a7d3bd7 tracking-route mount + 1dddfe2 link-host
-  override, docs commit pending at push time).
-  Migrations head: 0025 (tenant_quotas, M13d) — next is 0026. OpenAPI: 0.24.0
-  — deploy/internal-only milestones (M13e, M14a, M14b) skip the bump per M13a
-  precedent; the next bump is reserved for an API-visible M14 slice.
-  (Before the M13d branch: 830cd39 / migrations 0024 / OpenAPI 0.23.0.)
-- ADRs: 0001 (app profiles file-defined/DB-backed; per-request re-resolution
-  open), 0002 (domain expiry = scheduled roll), 0003 (full-capture vault
+- main HEAD: 990072b (Merge PR #26, M14c profile hot reload).
+  Branch in flight: feat/m14c-profile-reload — merged as PR #26 (commits
+  5d4279c profile-stamped instances + Manager.Reload, 01b7c1d
+  POST /campaigns/{id}/proxy/reload + profile_stale, 286fbdc ADR-0001
+  closure docs).
+  Migrations head: 0025 (tenant_quotas, M13d) — next is 0026. OpenAPI:
+  0.25.0 — M14c added POST /campaigns/{id}/proxy/reload and the running
+  profile stamp on ProxyStatus (profile_id/profile_version/
+  profile_checksum/profile_stale); deploy/internal-only milestones
+  (M13e, M14a, M14b) skipped the bump per M13a precedent.
+  (Before the M14c branch: 830cd39 / migrations 0024 / OpenAPI 0.23.0.)
+- ADRs: 0001 (app profiles file-defined/DB-backed; per-request
+  re-resolution RESOLVED in M14c as the explicit operator-triggered
+  "finish with reload" — POST /campaigns/{id}/proxy/reload), 0002
+  (domain expiry = scheduled roll), 0003 (full-capture vault
   reverses the names-only ingest boundary), 0004 (public exposure = shared
   SNI front, inventory-gated hostnames), 0005 (tenant provisioning is
   API-atomic; first tenant stays DB-direct), 0006 (DNS automation is
   bring-your-own-credential with a platform fallback). M13d/M13e/M14a/M14b
-  add no ADR.
+  add no ADR; M14c closed 0001 rather than adding one.
 - Production deploy stack: deploy/docker-compose.prod.yml + Caddy edge +
   one-shot migrate runner + scheduled backup sidecar; ops docs in
   deploy/README.md, upgrade notes in docs/UPGRADES.md.
 
 ### Completed (recent, newest first)
+- M14c operator-triggered AiTM proxy profile hot reload (branch
+  feat/m14c-profile-reload, merged PR #26): 5d4279c stamps proxy instances
+  with ProfileStamp{ID, Version, Checksum} and adds Manager.Reload — an
+  atomic swap of the serving handler under the SAME listener (port, front
+  route and exposure unchanged; the old instance's clone dir is cleaned up
+  after the swap). 01b7c1d adds POST /campaigns/{id}/proxy/reload — the
+  replacement is built through the exact start-path gates (fail closed, same
+  status mapping: 404 campaign, 409 no proxy running/no bound profile/reserved
+  method, 501 llm_assisted/reserved MFA mode, 502 upstream fetch failure);
+  the new clone is staged at <cloneDir>-reload so the live clone is never
+  clobbered; audited campaign.proxy.reload with old/new profile
+  checksum+version, profile_id, port, upstream, clone_snapshot_hash.
+  GET /campaigns/{id}/proxy/status gains profile_stale (bound profile
+  checksum/version drift from the running stamp; always serialized) plus the
+  running stamp fields on ProxyStatus (profile_id/profile_version/
+  profile_checksum, omitempty). OpenAPI 0.25.0 + docs/UPGRADES.md 0.25.0
+  entry (no migration, no env change). 286fbdc closes ADR-0001:
+  per-request profile re-resolution is resolved as the explicit operator
+  action — never fired automatically by a profile update. No migration.
 - M14b proxy tracking routes + PUBLIC_LINK_HOST (branch feat/m14b-proxy-links):
   a7d3bd7 mounts the public tracking routes (/t/, /px/) on every AiTM proxy
   host ahead of the upstream catch-all (Instance.tracking http.Handler,
@@ -194,8 +219,6 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   inventory loop; OpenAPI 0.20.0.
 
 ### Known debt
-- ADR-0001 open: the proxy compiles the profile snapshot at proxy start;
-  per-request profile re-resolution deferred.
 - Gmail delivery + IMAP bounce polling: implemented and config-gated
   (M14a reclassified the stale "stub" label — the code on disk is complete
   and tested); no live-service smoke yet (operator-side).
@@ -212,12 +235,14 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   normalization; the committed files are normalized).
 
 ### Next milestone
-- M14 — productization (the finish line): remaining slices (M14c ADR-0001
-  profile re-resolution — decided: finish with reload), then the UI for
-  proxies/phishlets/sessions and doc cleanup. M14a sweep DONE (Gmail/IMAP
-  reclassified implemented; drill version semantics; COLLATE "C" pins;
-  bounce unit tests). M14b proxy-host tracking routes + PUBLIC_LINK_HOST DONE
-  on feat/m14b-proxy-links. Sweep verdicts: M9c/M9d cut to backlog;
+- M14 — productization (the finish line): remaining slices are the operator
+  UI for proxies/phishlets/sessions and final doc cleanup. M14a sweep DONE
+  (Gmail/IMAP reclassified implemented; drill version semantics; COLLATE "C"
+  pins; bounce unit tests). M14b proxy-host tracking routes +
+  PUBLIC_LINK_HOST DONE on feat/m14b-proxy-links. M14c ADR-0001
+  finish-with-reload DONE on feat/m14c-profile-reload (merged PR #26):
+  POST /campaigns/{id}/proxy/reload + profile_stale + Manager.Reload;
+  OpenAPI 0.25.0; ADR-0001 closed. Sweep verdicts: M9c/M9d cut to backlog;
   Cloudflare-only DNS-01, amass TODO, pfdata backup coverage, M13d guard
   seams = accept + document. The M13 layer is complete (M13a–M13e all done).
 - M13d quotas shipped report-only (PF_QUOTAS_ENFORCE default false); flipping a
