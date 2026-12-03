@@ -18,6 +18,9 @@ var (
 	ErrAlreadyRunning = errors.New("aitmproxy: proxy already running for campaign")
 	// ErrNotRunning is returned when no proxy is live for a campaign.
 	ErrNotRunning = errors.New("aitmproxy: no proxy running for campaign")
+	// ErrNilInstance is returned by Reload when the caller passes a nil new
+	// instance. Fail closed: nothing about the live proxy is touched.
+	ErrNilInstance = errors.New("aitmproxy: reload instance is nil")
 	// ErrNoPort is returned when every port in the configured range is taken.
 	ErrNoPort = errors.New("aitmproxy: no free port in the configured range")
 	// ErrFrontDisabled is returned when a start requests public exposure but
@@ -56,6 +59,13 @@ type RunState struct {
 	// shared HTTPS front; front_addr is the front's bound host:port.
 	ExposedHost string `json:"exposed_host,omitempty"`
 	FrontAddr   string `json:"front_addr,omitempty"`
+	// Running profile stamp (M14c): the app-profile snapshot the live instance
+	// was compiled from (id/version/checksum, all omitted for a stampless
+	// instance). The API layer compares these against the profile row to
+	// derive profile_stale — the manager itself never queries the DB.
+	ProfileID       string `json:"profile_id,omitempty"`
+	ProfileVersion  int    `json:"profile_version,omitempty"`
+	ProfileChecksum string `json:"profile_checksum,omitempty"`
 }
 
 // Manager owns the in-process AiTM proxies, one listener per campaign, with
@@ -77,6 +87,43 @@ type running struct {
 	port       int
 	startedAt  time.Time
 	exposeHost string // non-empty when publicly exposed via the front
+}
+
+// Reload builds a servable instance out-of-band, swaps it in under m.mu
+// (srv.Handler is consulted per request, so the next request after the swap
+// is served by the new instance while in-flight requests finish against the
+// old one), and cleans up the replaced instance's clone directory. Exposure is
+// NOT a reload parameter: the running listener keeps its port and the front
+// route keeps its registration, so the campaign's victim-facing surface is
+// byte-identical across a reload. Changing exposure remains stop + start.
+func (m *Manager) Reload(ctx context.Context, campaignID string, newInst *Instance) (RunState, error) {
+	if m == nil {
+		return RunState{}, ErrNotRunning
+	}
+	if newInst == nil {
+		return RunState{}, ErrNilInstance
+	}
+
+	m.mu.Lock()
+	r, ok := m.running[campaignID]
+	if !ok {
+		m.mu.Unlock()
+		return RunState{}, ErrNotRunning
+	}
+	oldInst := r.inst
+	r.inst = newInst
+	r.srv.Handler = newInst.Handler()
+	state := m.stateLocked(r)
+	m.mu.Unlock()
+
+	// The swap is committed: retire the old instance's clone directory. Any
+	// failure before this point left the old proxy 100% untouched.
+	oldInst.Cleanup()
+
+	m.logger.Info("aitmproxy reloaded", "campaign", campaignID, "port", state.Port,
+		"old_checksum", oldInst.ProfileStamp().Checksum, "old_version", oldInst.ProfileStamp().Version,
+		"new_checksum", newInst.ProfileStamp().Checksum, "new_version", newInst.ProfileStamp().Version)
+	return state, nil
 }
 
 // NewManager builds a proxy manager serving ports in [minPort, maxPort]. An
@@ -291,6 +338,7 @@ func (m *Manager) StopAll(ctx context.Context) {
 func (m *Manager) stateLocked(r *running) RunState {
 	up := r.inst.compiled.Upstream
 	hash, generatedAt, fetchOK, _ := r.inst.CloneInfo()
+	stamp := r.inst.ProfileStamp()
 	return RunState{
 		Running:           true,
 		Addr:              r.ln.Addr().String(),
@@ -302,6 +350,9 @@ func (m *Manager) stateLocked(r *running) RunState {
 		UpstreamFetchOK:   fetchOK,
 		ExposedHost:       r.exposeHost,
 		FrontAddr:         m.exposerAddrLocked(),
+		ProfileID:         stamp.ID,
+		ProfileVersion:    stamp.Version,
+		ProfileChecksum:   stamp.Checksum,
 	}
 }
 

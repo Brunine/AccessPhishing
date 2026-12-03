@@ -158,7 +158,7 @@ func TestCompileFailsClosed(t *testing.T) {
 // --- token stripping ------------------------------------------------------
 
 func TestTakeTokenStrips(t *testing.T) {
-	in := NewInstanceFromCompiled(Compiled{Capture: engineconfig.Capture{TokenQueryKey: "_pft"}}, nil, nil, nil)
+	in := NewInstanceFromCompiled(Compiled{Capture: engineconfig.Capture{TokenQueryKey: "_pft"}}, nil, nil, nil, ProfileStamp{})
 	req := httptest.NewRequest(http.MethodGet, "/x?_pft=abc123&foo=1&bar=2", nil)
 	tok := in.takeToken(req)
 	if tok != "abc123" {
@@ -220,7 +220,7 @@ func TestSuccessIndicatorMatrix(t *testing.T) {
 
 	t.Run("cookie_set fires with cookie values (ADR-0003 wire contract)", func(t *testing.T) {
 		sink := &fakeSink{}
-		in := NewInstanceFromCompiled(cookieComp, sink, nil, nil)
+		in := NewInstanceFromCompiled(cookieComp, sink, nil, nil, ProfileStamp{})
 		h := http.Header{}
 		h.Add("Set-Cookie", "cadata=SECRETVALUE; Path=/; HttpOnly")
 		_ = in.modifyResponse(respWith(200, h))
@@ -250,7 +250,7 @@ func TestSuccessIndicatorMatrix(t *testing.T) {
 
 	t.Run("status_code fires", func(t *testing.T) {
 		sink := &fakeSink{}
-		in := NewInstanceFromCompiled(statusComp, sink, nil, nil)
+		in := NewInstanceFromCompiled(statusComp, sink, nil, nil, ProfileStamp{})
 		_ = in.modifyResponse(respWith(302, nil))
 		if len(sink.calls) != 1 {
 			t.Fatalf("status indicator should fire, got %d calls", len(sink.calls))
@@ -259,7 +259,7 @@ func TestSuccessIndicatorMatrix(t *testing.T) {
 
 	t.Run("url_redirect fires on Location substring", func(t *testing.T) {
 		sink := &fakeSink{}
-		in := NewInstanceFromCompiled(redirComp, sink, nil, nil)
+		in := NewInstanceFromCompiled(redirComp, sink, nil, nil, ProfileStamp{})
 		h := http.Header{}
 		h.Set("Location", "https://outlook.office.com/owa/#path")
 		_ = in.modifyResponse(respWith(302, h))
@@ -270,7 +270,7 @@ func TestSuccessIndicatorMatrix(t *testing.T) {
 
 	t.Run("no match -> no event", func(t *testing.T) {
 		sink := &fakeSink{}
-		in := NewInstanceFromCompiled(cookieComp, sink, nil, nil)
+		in := NewInstanceFromCompiled(cookieComp, sink, nil, nil, ProfileStamp{})
 		h := http.Header{}
 		h.Add("Set-Cookie", "unrelated=1")
 		_ = in.modifyResponse(respWith(200, h))
@@ -281,7 +281,7 @@ func TestSuccessIndicatorMatrix(t *testing.T) {
 
 	t.Run("no token -> no event even on success", func(t *testing.T) {
 		sink := &fakeSink{}
-		in := NewInstanceFromCompiled(cookieComp, sink, nil, nil)
+		in := NewInstanceFromCompiled(cookieComp, sink, nil, nil, ProfileStamp{})
 		req := httptest.NewRequest(http.MethodPost, "/owa/auth/logon.aspx", nil) // no token in ctx
 		h := http.Header{}
 		h.Add("Set-Cookie", "cadata=x")

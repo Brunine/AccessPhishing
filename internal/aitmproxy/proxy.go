@@ -48,13 +48,29 @@ type CaptureSink interface {
 // proxy so ModifyResponse can attribute a session hijack to the same recipient.
 type tokenKey struct{}
 
+// ProfileStamp identifies the app-profile snapshot an Instance was compiled
+// from: the bound profile's row ID, its monotonic version per (tenant, name),
+// and the canonical sha256 checksum of the stored spec. All three come from the
+// app_profiles row read at proxy start (M14c): the manager records the stamp in
+// its RunState so status can detect drift between the live snapshot and the
+// profile row, and a reload can swap whole instances (a reload never mutates
+// an Instance in place — credCanonical and the reverse proxy are built at
+// construction). An instance built without a stamp (tests, engine paths)
+// reports the zero stamp, which the API layer omits from responses.
+type ProfileStamp struct {
+	ID       string
+	Version  int
+	Checksum string
+}
+
 // Instance is a compiled, ready-to-serve proxy for one campaign. It is built
 // once at proxy start and serves every request without further profile lookups.
 type Instance struct {
-	compiled Compiled
-	sink     CaptureSink
-	logger   *slog.Logger
-	rp       *httputil.ReverseProxy
+	compiled     Compiled
+	profileStamp ProfileStamp
+	sink         CaptureSink
+	logger       *slog.Logger
+	rp           *httputil.ReverseProxy
 	// credCanonical maps a lowercased observed field name to the configured
 	// upstream_field name, so a creds event reports the profile's declared name.
 	credCanonical map[string]string
@@ -70,24 +86,27 @@ type Instance struct {
 // NewInstance compiles a profile spec into a servable proxy instance. The spec
 // must already be schema-valid and runtime-supported (InstantiateFlow cleared).
 // tracking, when non-nil, is mounted at /t/ and /px/ (public click/open
-// tracking) on the proxy host, ahead of the upstream catch-all (M14b).
-func NewInstance(spec map[string]any, sink CaptureSink, logger *slog.Logger, tracking http.Handler) (*Instance, error) {
+// tracking) on the proxy host, ahead of the upstream catch-all (M14b). stamp
+// records which app-profile snapshot the spec came from (M14c); the zero value
+// is fine for instances with no DB-backed profile.
+func NewInstance(spec map[string]any, sink CaptureSink, logger *slog.Logger, tracking http.Handler, stamp ProfileStamp) (*Instance, error) {
 	compiled, err := Compile(spec)
 	if err != nil {
 		return nil, err
 	}
-	return NewInstanceFromCompiled(compiled, sink, logger, tracking), nil
+	return NewInstanceFromCompiled(compiled, sink, logger, tracking, stamp), nil
 }
 
 // NewInstanceFromCompiled builds an instance from an already-compiled profile
 // (used by tests that assert the compilation separately). tracking, when
 // non-nil, is mounted at /t/ and /px/ on the proxy host (M14b).
-func NewInstanceFromCompiled(compiled Compiled, sink CaptureSink, logger *slog.Logger, tracking http.Handler) *Instance {
+func NewInstanceFromCompiled(compiled Compiled, sink CaptureSink, logger *slog.Logger, tracking http.Handler, stamp ProfileStamp) *Instance {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	in := &Instance{
 		compiled:      compiled,
+		profileStamp:  stamp,
 		sink:          sink,
 		logger:        logger,
 		credCanonical: make(map[string]string, len(compiled.Capture.CredentialFormFields)),
@@ -102,6 +121,11 @@ func NewInstanceFromCompiled(compiled Compiled, sink CaptureSink, logger *slog.L
 
 // Compiled returns the instance's compiled profile (for status reporting/tests).
 func (in *Instance) Compiled() Compiled { return in.compiled }
+
+// ProfileStamp exposes the app-profile snapshot this instance was compiled
+// from (M14c): read by the manager's RunState so status can compare it
+// against the profile row and a reload can audit old -> new.
+func (in *Instance) ProfileStamp() ProfileStamp { return in.profileStamp }
 
 // newReverseProxy builds the reverse proxy to the real login origin. Host is
 // rewritten so vhost-based origins resolve; TLS verification stays on (the

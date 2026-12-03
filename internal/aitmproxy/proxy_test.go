@@ -29,7 +29,7 @@ func TestHandlerServesInjectedTracking(t *testing.T) {
 	}
 
 	t.Run("injected tracking serves /t/ and /px/ before the catch-all", func(t *testing.T) {
-		in := NewInstanceFromCompiled(comp, nil, nil, statusHandler(http.StatusTeapot))
+		in := NewInstanceFromCompiled(comp, nil, nil, statusHandler(http.StatusTeapot), ProfileStamp{})
 		h := in.Handler()
 
 		for _, path := range []string{"/t/abc123", "/px/abc123", "/t/", "/px/"} {
@@ -50,7 +50,7 @@ func TestHandlerServesInjectedTracking(t *testing.T) {
 	})
 
 	t.Run("nil tracking keeps /t/ and /px/ on the catch-all", func(t *testing.T) {
-		in := NewInstanceFromCompiled(comp, nil, nil, nil)
+		in := NewInstanceFromCompiled(comp, nil, nil, nil, ProfileStamp{})
 		h := in.Handler()
 
 		for _, path := range []string{"/t/abc123", "/px/abc123"} {
@@ -73,7 +73,7 @@ func TestHandlerTrackingHealthUnaffected(t *testing.T) {
 		CloneStrategy: "mirror",
 		AssetPolicy:   "proxy",
 	}
-	in := NewInstanceFromCompiled(comp, nil, nil, statusHandler(http.StatusTeapot))
+	in := NewInstanceFromCompiled(comp, nil, nil, statusHandler(http.StatusTeapot), ProfileStamp{})
 	rec := httptest.NewRecorder()
 	in.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, HealthPath, nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"ok"`) {
