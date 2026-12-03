@@ -135,10 +135,11 @@ POSTGRES_CONTAINER=phishforge-dev-postgres-1 deploy/restore.sh <dump>
 ```
 
 The drill restores the dump into a throwaway database, checks the
-golang-migrate version equals the migrations head (and is not dirty), prints
-table/row counts, and drops the scratch DB (`--keep` to inspect it). Run it
-quarterly and after any change to the backup method. A corrupt dump fails
-loudly — that is the point.
+golang-migrate state (the version must be a migration this checkout ships —
+an older dump drills fine pre-upgrade, a version newer than the checkout
+fails — and it must not be dirty), prints table/row counts, and drops the
+scratch DB (`--keep` to inspect it). Run it quarterly and after any change
+to the backup method. A corrupt dump fails loudly — that is the point.
 
 ### Full restore into production (disaster recovery)
 
