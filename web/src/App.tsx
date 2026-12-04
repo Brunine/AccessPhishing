@@ -10,6 +10,8 @@ import Contacts from "./pages/Contacts";
 import Campaigns from "./pages/Campaigns";
 import CampaignDetail from "./pages/CampaignDetail";
 import Engagements from "./pages/Engagements";
+import EngagementDetail from "./pages/EngagementDetail";
+import Clients from "./pages/Clients";
 import Domains from "./pages/Domains";
 import Templates from "./pages/Templates";
 import DraftsStudio from "./pages/DraftsStudio";
@@ -39,6 +41,8 @@ export default function App() {
         <Route path="/campaigns" element={<Campaigns />} />
         <Route path="/campaigns/:id" element={<CampaignDetail />} />
         <Route path="/engagements" element={<Engagements />} />
+        <Route path="/engagements/:id" element={<EngagementDetail />} />
+        <Route path="/clients" element={<Clients />} />
         <Route path="/domains" element={<Domains />} />
         <Route path="/contacts" element={<Contacts />} />
         <Route path="/templates" element={<Templates />} />

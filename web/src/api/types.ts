@@ -78,6 +78,7 @@ export interface Engagement {
   tenant_id: string;
   name: string;
   client_name: string;
+  client_id?: string;
   status: EngagementStatus;
   effective_status: EngagementStatus;
   roe_reference?: string;
@@ -95,10 +96,40 @@ export interface Engagement {
 export interface EngagementInput {
   name: string;
   client_name: string;
+  client_id?: string | null;
   roe_reference?: string | null;
   authorized_scope?: string[];
   starts_at?: string | null;
   expires_at?: string | null;
+  notes?: string | null;
+}
+
+// M8a: first-class, tenant-scoped customer records. Engagements reference a
+// client by name plus the optional client_id link (validated server-side to
+// resolve inside the caller's tenant). contact_email/notes are omitted by the
+// server when null.
+export interface Client {
+  id: string;
+  tenant_id: string;
+  name: string;
+  contact_email?: string | null;
+  notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// Create body for a client — only name is required (1..200 chars, unique per
+// tenant; duplicate name is 409).
+export interface ClientInput {
+  name: string;
+  contact_email?: string | null;
+  notes?: string | null;
+}
+
+// Partial update. contact_email set to "" (or whitespace) clears it to null.
+export interface ClientPatch {
+  name?: string;
+  contact_email?: string | null;
   notes?: string | null;
 }
 
@@ -139,6 +170,91 @@ export interface DomainInput {
   dns_provider?: string | null;
   nameservers?: string[];
   notes?: string | null;
+}
+
+// M8d domain-candidate pipeline: discover lookalike candidates for an
+// engagement's authorized_scope, rank them deterministically (the score is a
+// pure function of availability, inventory conflict and cheapest 3-year
+// price — never from an LLM; 'llm'-source names are advisory only), let the
+// operator pick/reject, buy externally, then import via the candidate
+// convenience route which links the new inventory domain back to the
+// candidate. No domain is ever purchased or registered by the platform.
+export type CandidateStatus =
+  | "suggested"
+  | "scored"
+  | "selected"
+  | "rejected"
+  | "imported";
+
+export type CandidateSource = "lookalike" | "llm";
+
+export interface CandidateScore {
+  value: number;
+  availability_base: number;
+  cost_bonus: number;
+  available?: boolean | null;
+  conflict: boolean;
+  min_cost_3y_cents?: number | null;
+  cheapest_registrar: string;
+  currency: string;
+  reasons: string[];
+}
+
+// Normalized registrar price quote. Prices are integer cents; null means
+// unpriced.
+export interface DomainPriceQuote {
+  id: string;
+  candidate_id: string;
+  registrar: string;
+  currency: string;
+  first_year_cents?: number | null;
+  renewal_cents?: number | null;
+  transfer_cents?: number | null;
+  available?: boolean | null;
+  quoted_at: string;
+  created_at: string;
+}
+
+// score is stored as JSONB server-side and served as the CandidateScore
+// object; quotes are populated by the list/get handlers and omitted when
+// empty.
+export interface DomainCandidate {
+  id: string;
+  tenant_id: string;
+  engagement_id: string;
+  source: CandidateSource;
+  name: string;
+  fuzzer?: string | null;
+  available?: boolean | null;
+  score: CandidateScore;
+  rank?: number | null;
+  status: CandidateStatus;
+  notes?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+  quotes?: DomainPriceQuote[];
+}
+
+// 202 body of POST /engagements/{id}/candidates/collect — discovery runs
+// asynchronously in the worker; poll the candidates list for results.
+export interface CollectCandidatesResponse {
+  status: string;
+  engagement_id: string;
+  message: string;
+}
+
+// A domain summary joined with its non-revoked assignment to an engagement
+// (GET /engagements/{id}/domains).
+export interface EngagementDomain {
+  domain_id: string;
+  name: string;
+  status: DomainStatus;
+  tls_status?: string | null;
+  expires_at?: string | null;
+  assignment_id: string;
+  assignment_status: "pending" | "authorized";
+  authorized_at?: string | null;
 }
 
 export interface DomainPatch {

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useSession } from "../auth";
 import { useAsync } from "../hooks";
@@ -29,10 +30,12 @@ function fmtDate(iso?: string): string {
 export default function Engagements() {
   const { isAdmin } = useSession();
   const { data, loading, error, reload } = useAsync(() => api.engagements.list());
+  const clients = useAsync(() => api.clients.list(), []);
 
   // create form
   const [name, setName] = useState("");
   const [client, setClient] = useState("");
+  const [clientId, setClientId] = useState("");
   const [scope, setScope] = useState("");
   const [expires, setExpires] = useState("");
   const [roe, setRoe] = useState("");
@@ -51,6 +54,7 @@ export default function Engagements() {
       const body: EngagementInput = {
         name,
         client_name: client,
+        client_id: clientId || null,
         roe_reference: roe || null,
         authorized_scope: scope
           .split("\n")
@@ -61,6 +65,7 @@ export default function Engagements() {
       await api.engagements.create(body);
       setName("");
       setClient("");
+      setClientId("");
       setScope("");
       setExpires("");
       setRoe("");
@@ -109,13 +114,37 @@ export default function Engagements() {
               placeholder="Q1 Acme Test"
             />
           </Field>
-          <Field label="Client">
+          <Field
+            label="Client"
+            hint="Free text — or pick a client record below to also link it by id."
+          >
             <input
               className="input"
               value={client}
               onChange={(e) => setClient(e.target.value)}
               placeholder="Acme Inc"
             />
+          </Field>
+          <Field
+            label="Client record (optional)"
+            hint="Managed on the Clients page; picking one links the engagement by client_id."
+          >
+            <select
+              className="input"
+              value={clientId}
+              onChange={(e) => {
+                setClientId(e.target.value);
+                const c = (clients.data ?? []).find((x) => x.id === e.target.value);
+                if (c && !client) setClient(c.name);
+              }}
+            >
+              <option value="">— none —</option>
+              {(clients.data ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
           </Field>
         </div>
         <Field
@@ -179,7 +208,14 @@ export default function Engagements() {
             const canTerminate = e.status !== "terminated";
             return (
               <tr key={e.id}>
-                <td className="td font-medium text-slate-200">{e.name}</td>
+                <td className="td font-medium text-slate-200">
+                  <Link
+                    className="text-indigo-300 hover:underline"
+                    to={`/engagements/${e.id}`}
+                  >
+                    {e.name}
+                  </Link>
+                </td>
                 <td className="td text-slate-400">{e.client_name}</td>
                 <td className="td">
                   <Badge value={e.effective_status} />

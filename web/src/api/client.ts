@@ -12,16 +12,22 @@ import type {
   QRCodesResponse,
   CampaignReport,
   CampaignTarget,
+  CollectCandidatesResponse,
   CreatedAPIKey,
+  Client,
+  ClientInput,
+  ClientPatch,
   Contact,
   Domain,
   DomainAssignment,
+  DomainCandidate,
   DomainDiagnostics,
   DomainInput,
   DomainPatch,
   DomainVerificationChallenge,
   DomainVerificationCheck,
   Engagement,
+  EngagementDomain,
   EngagementInput,
   Group,
   ImportResult,
@@ -412,6 +418,18 @@ export const api = {
     remove: (id: string) => request<void>("DELETE", `/profiles/${id}`),
   },
 
+  // M8a first-class client records. Delete is refused with 409 while any
+  // engagement references the client.
+  clients: {
+    list: () =>
+      request<ListResponse<Client>>("GET", "/clients").then(items),
+    get: (id: string) => request<Client>("GET", `/clients/${id}`),
+    create: (b: ClientInput) => request<Client>("POST", "/clients", b),
+    update: (id: string, b: ClientPatch) =>
+      request<Client>("PATCH", `/clients/${id}`, b),
+    remove: (id: string) => request<void>("DELETE", `/clients/${id}`),
+  },
+
   engagements: {
     list: () =>
       request<ListResponse<Engagement>>("GET", "/engagements").then(items),
@@ -426,6 +444,45 @@ export const api = {
       request<Engagement>("POST", `/engagements/${id}/authorize`),
     terminate: (id: string) =>
       request<Engagement>("POST", `/engagements/${id}/terminate`),
+    // M8b: non-revoked domain assignments for the engagement, joined with the
+    // domain summary.
+    domains: (id: string) =>
+      request<ListResponse<EngagementDomain>>(
+        "GET",
+        `/engagements/${id}/domains`
+      ).then(items),
+  },
+
+  // M8d candidate pipeline. collect enqueues an async discovery run (202;
+  // poll list for results) gated exactly like campaign launch. The operator
+  // picks a ranked candidate, buys it externally, then import wraps
+  // POST /domains to create the inventory domain and close the loop — the
+  // request body is the same DomainInput, the path candidate wins.
+  candidates: {
+    collect: (id: string) =>
+      request<CollectCandidatesResponse>(
+        "POST",
+        `/engagements/${id}/candidates/collect`
+      ),
+    list: (id: string) =>
+      request<ListResponse<DomainCandidate>>(
+        "GET",
+        `/engagements/${id}/candidates`
+      ).then(items),
+    get: (id: string, cid: string) =>
+      request<DomainCandidate>("GET", `/engagements/${id}/candidates/${cid}`),
+    select: (id: string, cid: string) =>
+      request<DomainCandidate>(
+        "POST",
+        `/engagements/${id}/candidates/${cid}/select`
+      ),
+    reject: (id: string, cid: string) =>
+      request<DomainCandidate>(
+        "POST",
+        `/engagements/${id}/candidates/${cid}/reject`
+      ),
+    import: (id: string, cid: string, b: DomainInput) =>
+      request<Domain>("POST", `/engagements/${id}/candidates/${cid}/import`, b),
   },
 
   domains: {
