@@ -70,6 +70,8 @@ concise. Tables for tradeoffs, code blocks for everything executable.
 - [x] M14 Productization (M14a sweep, M14b proxy-host tracking routes +
       PUBLIC_LINK_HOST, M14c ADR-0001 finish-with-reload, M14d operator UI
       for proxies/phishlets/sessions, M14e final doc cleanup — all DONE)
+- [ ] M15 UI complete (first slice IN FLIGHT: Drafts Studio + Prompt Library
+      console pages over the M6 LLM drafting pipeline)
 
 Victim state machine: sent → delivered → opened → clicked → creds → session_hijacked → post_exploitation
 
@@ -79,13 +81,17 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 - API: /api/v1/*, JSON, RFC 7807 problem+json errors.
 - Every new endpoint: RBAC middleware + audit log entry.
 
-## PROJECT STATE (updated 2026-12-03)
+## PROJECT STATE (updated 2026-12-04)
 
 ### Facts
-- main HEAD: f39f17f (Merge PR #28, M14d operator UI).
-  Branch in flight: feat/m14e-doc-cleanup — final doc cleanup (this PR):
-  PROJECT STATE refresh; *.go text eol=lf in .gitattributes retires the
-  local gofmt-noise debt (committed blobs were already LF-normalized).
+- main HEAD: fb29a1d (Merge PR #29, M14e doc cleanup).
+  Branch in flight: feat/m15-llm-studio — first slice of M15 UI-complete
+  (this PR): Drafts Studio (/llm-studio) + Prompt Library
+  (/prompt-templates) console pages over the EXISTING M6 LLM API
+  (generate → approve → promote; prompt-template CRUD + render tester).
+  web/src only — no spec change, no migration, no Go change.
+  (An unrelated docs PR, feat/docs-readme-ptbr — the Portuguese
+  presentation README — is still open on origin.)
   Migrations head: 0025 (tenant_quotas, M13d) — next is 0026. OpenAPI:
   0.25.0 — M14c added POST /campaigns/{id}/proxy/reload and the running
   profile stamp on ProxyStatus (profile_id/profile_version/
@@ -106,6 +112,11 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   deploy/README.md, upgrade notes in docs/UPGRADES.md.
 
 ### Completed (recent, newest first)
+- M14e final doc cleanup (branch feat/m14e-doc-cleanup, merged PR #29):
+  e902adc finalizes the roadmap — MODULES marks M14 DONE, adds the M14d
+  completed entry, syncs the M9c/M9d debt wording with the M14a verdict;
+  .gitattributes pins *.go text eol=lf (committed blobs were already
+  LF-normalized), retiring the local gofmt-noise debt. Docs-only.
 - M14d operator UI (branch feat/m14d-operator-ui, merged PR #28):
   d13489e adds the App Profiles page (/profiles — list, raw-YAML import
   via POST /profiles/import with VALIDATION.md violations surfaced,
@@ -241,20 +252,26 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   stack.
 
 ### Next milestone
-- None — the roadmap is complete. M14 — productization (the finish line) —
-  is DONE: M14a sweep (Gmail/IMAP reclassified implemented; drill version
-  semantics; COLLATE "C" pins; bounce unit tests), M14b proxy-host tracking
-  routes + PUBLIC_LINK_HOST, M14c ADR-0001 finish-with-reload (merged
-  PR #26: POST /campaigns/{id}/proxy/reload + profile_stale +
-  Manager.Reload; OpenAPI 0.25.0; ADR-0001 closed), M14d operator UI for
-  proxies/phishlets/sessions (merged PR #28: App Profiles page with
-  raw-YAML import/edit + violations, AiTM proxy panel with the running
-  stamp + stale/reload flow, sessions viewer + audited Netscape export,
-  app_profile_id in LaunchForm), M14e final doc cleanup (this PR: PROJECT
-  STATE refresh; *.go text eol=lf retires the gofmt-noise debt). Sweep
-  verdicts: M9c/M9d cut to backlog; Cloudflare-only DNS-01, amass TODO,
-  pfdata backup coverage, M13d guard seams = accept + document. The M13
-  layer is complete (M13a–M13e all done).
+- M15 UI complete — IN FLIGHT (branch feat/m15-llm-studio, first slice):
+  console pages over the EXISTING M6 LLM drafting API — Drafts Studio
+  (/llm-studio: structured-brief or prompt-template generation, drafts
+  list + readable review, request-approval wiring into the Approvals
+  queue as llm_draft subjects, promote-to-template with the 403-not-
+  approved / 409-conflict semantics, discard) and Prompt Library
+  (/prompt-templates: CRUD with a declared-variable editor, the server's
+  declared-only {{.Var}} rule surfaced, and the no-LLM render tester).
+  web/src only: no spec change, no migration, no Go change; OpenAPI stays
+  0.25.0. Remaining M15 slices TBD.
+- M14 — productization — is DONE: M14a sweep (Gmail/IMAP reclassified
+  implemented; drill version semantics; COLLATE "C" pins; bounce unit
+  tests), M14b proxy-host tracking routes + PUBLIC_LINK_HOST, M14c
+  ADR-0001 finish-with-reload (merged PR #26), M14d operator UI for
+  proxies/phishlets/sessions (merged PR #28), M14e final doc cleanup
+  (merged PR #29: PROJECT STATE refresh; *.go text eol=lf retires the
+  gofmt-noise debt). Sweep verdicts: M9c/M9d cut to backlog;
+  Cloudflare-only DNS-01, amass TODO, pfdata backup coverage, M13d guard
+  seams = accept + document. The M13 layer is complete (M13a–M13e all
+  done).
 - M13d quotas shipped report-only (PF_QUOTAS_ENFORCE default false); flipping a
   deployment to enforcement and seeding per-tenant caps is an ops decision, not
   more code. Known guard seams: recipients are capped via a launch-time freeze

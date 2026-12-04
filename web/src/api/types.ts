@@ -508,6 +508,88 @@ export interface SessionList {
   sessions: SessionSummary[];
 }
 
+// M6 LLM drafting pipeline. A draft is model output stored for human review —
+// it is never executed or auto-sent. Promotion into a real Template requires
+// an approved 'llm_draft' entry in the Approvals queue (two human gates before
+// anything reaches a recipient).
+
+export type LLMDraftKind = "email" | "sms" | "landing";
+
+export type LLMDraftStatus = "draft" | "approved" | "rejected" | "discarded";
+
+export interface LLMDraft {
+  id: string;
+  tenant_id: string;
+  created_by?: string;
+  kind: LLMDraftKind;
+  name: string;
+  subject?: string;
+  body: string;
+  model: string;
+  prompt_summary: string;
+  status: LLMDraftStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+// Structured brief for /llm/generate. Fields are data the server interpolates
+// into its own prompt — they are never passed to the model as instructions.
+// topic is required unless template_id is set.
+export interface LLMGenerateInput {
+  kind?: LLMDraftKind;
+  topic?: string;
+  tone?: string;
+  notes?: string;
+  audience?: string;
+  name?: string;
+  template_id?: string;
+  variables?: Record<string, string>;
+}
+
+// A reusable prompt-template brief. user_template is a Go text/template that
+// may only reference the declared variables ({{.FirstName}} style — enforced
+// server-side at save time with a 400); system_prompt is a literal instruction
+// and is never variable-substituted.
+export interface PromptVariable {
+  name: string;
+  example?: string;
+  description?: string;
+}
+
+export interface PromptTemplate {
+  id: string;
+  tenant_id: string;
+  name: string;
+  kind: LLMDraftKind;
+  system_prompt: string;
+  user_template: string;
+  variables: PromptVariable[];
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+// Full-replacement body for prompt-template create/update (PATCH); the server
+// re-validates on every save.
+export interface PromptTemplateInput {
+  name: string;
+  kind?: LLMDraftKind;
+  system_prompt?: string;
+  user_template: string;
+  variables?: PromptVariable[];
+  is_default?: boolean;
+}
+
+// Response of the /prompt-templates/{id}/render dry-run — the prompt the LLM
+// would receive, without contacting it.
+export interface PromptRender {
+  kind: string;
+  system_prompt: string;
+  rendered_user: string;
+  prompt: string;
+  context: Record<string, string>;
+}
+
 export interface ListResponse<T> {
   items: T[];
   limit?: number;

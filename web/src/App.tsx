@@ -12,6 +12,8 @@ import CampaignDetail from "./pages/CampaignDetail";
 import Engagements from "./pages/Engagements";
 import Domains from "./pages/Domains";
 import Templates from "./pages/Templates";
+import DraftsStudio from "./pages/DraftsStudio";
+import PromptTemplates from "./pages/PromptTemplates";
 import SendingProfiles from "./pages/SendingProfiles";
 import AppProfiles from "./pages/AppProfiles";
 import Approvals from "./pages/Approvals";
@@ -40,6 +42,8 @@ export default function App() {
         <Route path="/domains" element={<Domains />} />
         <Route path="/contacts" element={<Contacts />} />
         <Route path="/templates" element={<Templates />} />
+        <Route path="/llm-studio" element={<DraftsStudio />} />
+        <Route path="/prompt-templates" element={<PromptTemplates />} />
         <Route path="/sending-profiles" element={<SendingProfiles />} />
         <Route path="/profiles" element={<AppProfiles />} />
         <Route path="/approvals" element={<Approvals />} />
