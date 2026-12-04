@@ -70,8 +70,9 @@ concise. Tables for tradeoffs, code blocks for everything executable.
 - [x] M14 Productization (M14a sweep, M14b proxy-host tracking routes +
       PUBLIC_LINK_HOST, M14c ADR-0001 finish-with-reload, M14d operator UI
       for proxies/phishlets/sessions, M14e final doc cleanup — all DONE)
-- [ ] M15 UI complete (first slice IN FLIGHT: Drafts Studio + Prompt Library
-      console pages over the M6 LLM drafting pipeline)
+- [ ] M15 UI complete (first two slices IN FLIGHT: Drafts Studio + Prompt
+      Library over the M6 LLM pipeline; Clients + EngagementDetail closing
+      the M8a/M8d domain pipeline)
 
 Victim state machine: sent → delivered → opened → clicked → creds → session_hijacked → post_exploitation
 
@@ -85,11 +86,16 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
 
 ### Facts
 - main HEAD: fb29a1d (Merge PR #29, M14e doc cleanup).
-  Branch in flight: feat/m15-llm-studio — first slice of M15 UI-complete
-  (this PR): Drafts Studio (/llm-studio) + Prompt Library
-  (/prompt-templates) console pages over the EXISTING M6 LLM API
-  (generate → approve → promote; prompt-template CRUD + render tester).
-  web/src only — no spec change, no migration, no Go change.
+  Branch in flight: feat/m15-llm-studio — first two slices of M15
+  UI-complete (this PR): slice 1 151aad1 Drafts Studio (/llm-studio) +
+  Prompt Library (/prompt-templates) console pages over the EXISTING M6
+  LLM API (generate → approve → promote; prompt-template CRUD + render
+  tester); slice 2 Clients (/clients CRUD with the 409-referenced
+  semantics surfaced) + EngagementDetail (/engagements/:id — lifecycle
+  actions, the M8d candidate pipeline collect → select/reject → import
+  with score breakdown + registrar quotes, and the M8b engagement↔domain
+  assignment list) plus an optional client_id selector on engagement
+  create. web/src only — no spec change, no migration, no Go change.
   (An unrelated docs PR, feat/docs-readme-ptbr — the Portuguese
   presentation README — is still open on origin.)
   Migrations head: 0025 (tenant_quotas, M13d) — next is 0026. OpenAPI:
@@ -252,16 +258,26 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   stack.
 
 ### Next milestone
-- M15 UI complete — IN FLIGHT (branch feat/m15-llm-studio, first slice):
-  console pages over the EXISTING M6 LLM drafting API — Drafts Studio
-  (/llm-studio: structured-brief or prompt-template generation, drafts
-  list + readable review, request-approval wiring into the Approvals
-  queue as llm_draft subjects, promote-to-template with the 403-not-
-  approved / 409-conflict semantics, discard) and Prompt Library
+- M15 UI complete — IN FLIGHT (branch feat/m15-llm-studio, two slices):
+  slice 1 — console pages over the EXISTING M6 LLM drafting API: Drafts
+  Studio (/llm-studio: structured-brief or prompt-template generation,
+  drafts list + readable review, request-approval wiring into the
+  Approvals queue as llm_draft subjects, promote-to-template with the
+  403-not-approved / 409-conflict semantics, discard) and Prompt Library
   (/prompt-templates: CRUD with a declared-variable editor, the server's
   declared-only {{.Var}} rule surfaced, and the no-LLM render tester).
+  slice 2 — the domain pipeline: Clients page (/clients CRUD; delete
+  surfaces the 409 while engagements reference the client; contact_email
+  "" clears to null) and EngagementDetail (/engagements/:id: lifecycle
+  actions mirroring the list row gating, the M8d candidate panel —
+  collect (202 async, gated like campaign launch), ranked candidates
+  with deterministic score breakdown + registrar quotes, select/reject
+  for suggested|scored, import for suggested|scored|selected with the
+  DomainInput body and the path candidate winning — and the M8b
+  assigned-domains list) + client_id selector on engagement create.
   web/src only: no spec change, no migration, no Go change; OpenAPI stays
-  0.25.0. Remaining M15 slices TBD.
+  0.25.0. Remaining M15 slices: admin/ops surfaces (tenant policy,
+  quotas, DNS credentials, /registrars).
 - M14 — productization — is DONE: M14a sweep (Gmail/IMAP reclassified
   implemented; drill version semantics; COLLATE "C" pins; bounce unit
   tests), M14b proxy-host tracking routes + PUBLIC_LINK_HOST, M14c
