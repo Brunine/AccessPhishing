@@ -3,6 +3,8 @@ import { api } from "../api/client";
 import { useSession } from "../auth";
 import { useAsync } from "../hooks";
 import type {
+  DnsAutoVerificationResult,
+  DnsProxyRecordResult,
   Domain,
   DomainDiagnostics,
   DomainInput,
@@ -275,7 +277,20 @@ function DomainDetail({
         </button>
       </div>
 
-      <VerificationPanel domain={domain} />
+      <VerificationPanel
+        domain={domain}
+        onChanged={() => {
+          reload();
+          onChanged();
+        }}
+      />
+      <DnsFrontPanel
+        domain={domain}
+        onChanged={() => {
+          reload();
+          onChanged();
+        }}
+      />
       <AssignmentsPanel
         domain={domain}
         isAdmin={isAdmin}
@@ -312,12 +327,19 @@ function Section({
   );
 }
 
-function VerificationPanel({ domain }: { domain: Domain }) {
+function VerificationPanel({
+  domain,
+  onChanged,
+}: {
+  domain: Domain;
+  onChanged: () => void;
+}) {
   const [challenge, setChallenge] =
     useState<DomainVerificationChallenge | null>(null);
   const [checkResult, setCheckResult] =
     useState<DomainVerificationCheck | null>(null);
-  const [busy, setBusy] = useState<"new" | "check" | null>(null);
+  const [auto, setAuto] = useState<DnsAutoVerificationResult | null>(null);
+  const [busy, setBusy] = useState<"new" | "check" | "auto" | null>(null);
   const [err, setErr] = useState<unknown>(null);
 
   async function newChallenge() {
@@ -348,6 +370,24 @@ function VerificationPanel({ domain }: { domain: Domain }) {
 
   const canVerify = domain.status === "pending_verification";
 
+  // M13c: mint the challenge, place the TXT through the tenant (or platform)
+  // DNS credential and check immediately. verified=false in a 200 means the
+  // record has not propagated yet — checking again is safe.
+  async function autoVerify() {
+    setErr(null);
+    setCheckResult(null);
+    setBusy("auto");
+    try {
+      const r = await api.domains.verifyDNS(domain.id);
+      setAuto(r);
+      if (r.verified && r.promoted) onChanged();
+    } catch (e) {
+      setErr(e);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <Section title="Ownership verification (TXT)">
       <ErrorBanner error={err} />
@@ -374,6 +414,18 @@ function VerificationPanel({ domain }: { domain: Domain }) {
         >
           {busy === "check" ? "Checking…" : "Check now"}
         </button>
+        <button
+          className="btn-ghost px-3 py-1.5 text-sm"
+          disabled={busy !== null || !canVerify}
+          onClick={autoVerify}
+          title={
+            canVerify
+              ? "Mint the challenge and place the TXT record via the tenant DNS credential (Cloudflare), then check immediately"
+              : "Only available while the domain is pending_verification"
+          }
+        >
+          {busy === "auto" ? "Placing…" : "Place TXT via DNS"}
+        </button>
       </div>
 
       {challenge ? (
@@ -396,6 +448,46 @@ function VerificationPanel({ domain }: { domain: Domain }) {
         <p className="text-xs text-slate-500">
           No active challenge in this session.
         </p>
+      )}
+
+      {auto && (
+        <div className="mt-3 space-y-2 rounded-md border border-ink-700 bg-ink-900/40 p-3 text-sm">
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400">DNS automation:</span>
+            <Badge value={auto.verified ? "verified" : "pending_verification"} />
+            {auto.promoted && <Badge value="promoted" />}
+            <span className="text-xs text-slate-500">
+              {auto.dns_provider} ({auto.dns_source} credential)
+            </span>
+          </div>
+          {auto.verified ? (
+            <p className="text-xs text-slate-500">
+              TXT placed and verified
+              {auto.promoted
+                ? " — the domain was promoted to verified."
+                : " — awaiting promotion."}
+            </p>
+          ) : (
+            <p className="text-xs text-amber-300">
+              TXT placed but not propagated yet — the record was published at{" "}
+              <code>_phishforge.{domain.name}</code>. Use “Check now” on the
+              session challenge above, or re-run the automation in a moment.
+            </p>
+          )}
+          {auto.lookup_error && (
+            <p className="text-xs text-rose-300">
+              Lookup error: {auto.lookup_error}
+            </p>
+          )}
+          <div>
+            <span className="label">Hostname</span>
+            <Copyable value={auto.hostname} />
+          </div>
+          <div>
+            <span className="label">TXT record</span>
+            <Copyable value={auto.txt_record} />
+          </div>
+        </div>
       )}
 
       {checkResult && (
@@ -435,6 +527,96 @@ function VerificationPanel({ domain }: { domain: Domain }) {
             )}
         </div>
       )}
+    </Section>
+  );
+}
+
+// M13c d4: place the A record pointing hostname at the AiTM proxy front IP
+// (AITMPROXY_FRONT_IP) via the tenant (or platform) DNS credential. Fails
+// closed: 409 when the domain is not verified/beyond or an existing A record
+// points elsewhere (repointing live DNS is never automatic); 400 when the
+// front IP is not configured.
+function DnsFrontPanel({
+  domain,
+  onChanged,
+}: {
+  domain: Domain;
+  onChanged: () => void;
+}) {
+  const [hostname, setHostname] = useState("");
+  const [result, setResult] = useState<DnsProxyRecordResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+
+  const canPlace =
+    domain.status === "verified" ||
+    domain.status === "authorized" ||
+    domain.status === "active";
+
+  async function place(e: React.FormEvent) {
+    e.preventDefault();
+    setErr(null);
+    setResult(null);
+    setBusy(true);
+    try {
+      setResult(await api.domains.proxyRecord(domain.id, hostname.trim()));
+      onChanged();
+    } catch (ex) {
+      setErr(ex);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section title="Proxy front (AiTM A record)">
+      <ErrorBanner error={err} />
+      <form onSubmit={place} className="space-y-3">
+        <div className="flex flex-wrap items-end gap-3">
+          <Field
+            label="Hostname to expose"
+            hint="An A record pointing at the proxy front IP is created for this hostname."
+          >
+            <input
+              className="input w-80 font-mono"
+              value={hostname}
+              onChange={(e) => setHostname(e.target.value)}
+              placeholder={`login.${domain.name}`}
+            />
+          </Field>
+          <button
+            className="btn-primary px-3 py-1.5 text-sm"
+            disabled={busy || !hostname.trim() || !canPlace}
+            title={
+              canPlace
+                ? "Place the A record via the tenant DNS credential"
+                : "Requires a verified, authorized or active domain"
+            }
+          >
+            {busy ? "Placing…" : "Point at proxy front"}
+          </button>
+        </div>
+        {result && (
+          <div className="rounded-md border border-ink-700 bg-ink-900/40 p-3 text-sm">
+            <div className="flex items-center gap-2">
+              <Badge value="promoted" />
+              <span className="text-slate-300">
+                <code className="font-mono text-xs">{result.hostname}</code> →{" "}
+                <code className="font-mono text-xs">{result.ip}</code>
+              </span>
+              <span className="text-xs text-slate-500">
+                via {result.provider} ({result.source} credential)
+              </span>
+            </div>
+          </div>
+        )}
+      </form>
+      <p className="text-xs text-slate-500">
+        Requires the server to run with AITMPROXY_FRONT_IP configured (400
+        otherwise). An existing A record pointing elsewhere is never repointed
+        automatically — the request fails with a 409 and the record must be
+        repointed manually at the provider.
+      </p>
     </Section>
   );
 }

@@ -19,6 +19,7 @@ const NAV = [
   { to: "/recon", label: "Recon" },
   { to: "/activity", label: "Activity" },
   { to: "/settings", label: "Settings" },
+  { to: "/tenant-ops", label: "Tenant Ops" },
 ];
 
 export function KeyGate() {

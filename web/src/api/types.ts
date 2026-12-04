@@ -706,6 +706,131 @@ export interface PromptRender {
   context: Record<string, string>;
 }
 
+// M12 (ADR-0003) tenant capture/retention policy. capture_only strips captured
+// values at ingest (names only); full_capture additionally AES-256-GCM-encrypts
+// every capture into the vault. The retention fields drive the worker purge
+// job; auto_purge=false skips purging entirely. All fields required in GET.
+export type TenantCaptureMode = "capture_only" | "full_capture";
+
+export interface TenantPolicy {
+  tenant_id: string;
+  capture: TenantCaptureMode;
+  store_passwords: boolean;
+  credential_retention_days: number;
+  session_retention_days: number;
+  event_retention_days: number;
+  artifact_retention_days: number;
+  auto_purge: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+// Partial PATCH body for /tenants/{id}/policy — omitted fields are unchanged.
+// The server rejects store_passwords=true while capture=capture_only (400) and
+// clamps retention to 0..3650; the UI coerces store_passwords=false when
+// switching to capture_only instead of relying on the 400.
+export interface TenantPolicyUpdate {
+  capture?: TenantCaptureMode;
+  store_passwords?: boolean;
+  credential_retention_days?: number;
+  session_retention_days?: number;
+  event_retention_days?: number;
+  artifact_retention_days?: number;
+  auto_purge?: boolean;
+}
+
+// M13d — the 13 fixed quota resources, in the server's stable enum order.
+export type QuotaResource =
+  | "campaigns"
+  | "contacts"
+  | "recipients"
+  | "templates"
+  | "sending_profiles"
+  | "domains"
+  | "engines"
+  | "api_keys"
+  | "users"
+  | "engagements"
+  | "clients"
+  | "app_profiles"
+  | "dns_credentials";
+
+export interface TenantQuotaStatus {
+  resource: QuotaResource;
+  used: number;
+  // null = uncapped (no quota row; the resource is never auto-provisioned).
+  limit: number | null;
+}
+
+// GET /tenants/{id}/quotas — usage is always exposed; enforcement at create
+// time only happens when the server runs with PF_QUOTAS_ENFORCE.
+export interface TenantQuotasResponse {
+  enforcing: boolean;
+  items: TenantQuotaStatus[];
+}
+
+// M8d registrar catalog (GET /registrars, read-only): the registrars the
+// platform can obtain comparable candidate price quotes from.
+export type RegistrarApiKind = "porkbun" | "namecheap" | "cloudflare" | "manual";
+
+export interface RegistrarProvider {
+  id: string;
+  name: string;
+  api_kind: RegistrarApiKind;
+  enabled: boolean;
+  base_url?: string | null;
+  notes?: string | null;
+  created_at: string;
+}
+
+// M13c — a stored DNS provider credential. Metadata only: the token is
+// AES-256-GCM encrypted per tenant and never echoed back by the API.
+export interface DnsCredential {
+  id: string;
+  tenant_id: string;
+  provider: "cloudflare";
+  label?: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// PUT /tenants/{id}/dns-credentials — one active credential per (tenant,
+// provider); re-saving replaces the secret. 1..4096 chars, never returned.
+export interface DnsCredentialUpsert {
+  provider: "cloudflare";
+  token: string;
+  label?: string | null;
+}
+
+export type DnsSource = "tenant" | "platform";
+
+// POST /domains/{id}/dns/verification — mints a verification, places the
+// _phishforge.<domain> TXT record through the tenant (or platform fallback)
+// DNS credential, then runs the check immediately. verified=false in a 200
+// means the TXT has not propagated yet — re-running the plain check is safe.
+export interface DnsAutoVerificationResult {
+  verification_id: string;
+  hostname: string;
+  txt_record: string;
+  verified: boolean;
+  promoted: boolean;
+  dns_provider: string;
+  dns_source: DnsSource;
+  txt_records: string[];
+  lookup_error?: string;
+}
+
+// POST /domains/{id}/dns/proxy-record — places the A record pointing hostname
+// at the AiTM proxy front IP (AITMPROXY_FRONT_IP). An existing A record
+// pointing elsewhere is never repointed automatically (409).
+export interface DnsProxyRecordResult {
+  hostname: string;
+  ip: string;
+  provider: string;
+  source: DnsSource;
+}
+
 export interface ListResponse<T> {
   items: T[];
   limit?: number;
