@@ -70,9 +70,9 @@ concise. Tables for tradeoffs, code blocks for everything executable.
 - [x] M14 Productization (M14a sweep, M14b proxy-host tracking routes +
       PUBLIC_LINK_HOST, M14c ADR-0001 finish-with-reload, M14d operator UI
       for proxies/phishlets/sessions, M14e final doc cleanup — all DONE)
-- [ ] M15 UI complete (first two slices IN FLIGHT: Drafts Studio + Prompt
-      Library over the M6 LLM pipeline; Clients + EngagementDetail closing
-      the M8a/M8d domain pipeline)
+- [ ] M15 UI complete (slices IN FLIGHT: Drafts Studio + Prompt Library
+      over the M6 LLM pipeline; Clients + EngagementDetail closing the
+      M8a/M8d domain pipeline; Tenant Ops + Domains DNS automation)
 
 Victim state machine: sent → delivered → opened → clicked → creds → session_hijacked → post_exploitation
 
@@ -95,7 +95,16 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   actions, the M8d candidate pipeline collect → select/reject → import
   with score breakdown + registrar quotes, and the M8b engagement↔domain
   assignment list) plus an optional client_id selector on engagement
-  create. web/src only — no spec change, no migration, no Go change.
+  create. Slice 3 (same branch): Tenant Ops (/tenant-ops — M12 capture &
+  retention policy form, M13d quota table with inline cap editor +
+  enforcing badge, M13c DNS-credential list/upsert/delete with write-only
+  token, M8d registrar catalog; admin tenant selector vs operator
+  own-tenant derived from tenant-scoped records — no whoami endpoint) and
+  Domains DNS automation ("Place TXT via DNS" =
+  POST /domains/{id}/dns/verification with verified/promoted result +
+  "Point at proxy front" = POST /domains/{id}/dns/proxy-record with the
+  409-never-repoint semantics). web/src only — no spec change, no
+  migration, no Go change.
   (An unrelated docs PR, feat/docs-readme-ptbr — the Portuguese
   presentation README — is still open on origin.)
   Migrations head: 0025 (tenant_quotas, M13d) — next is 0026. OpenAPI:
@@ -258,7 +267,7 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   stack.
 
 ### Next milestone
-- M15 UI complete — IN FLIGHT (branch feat/m15-llm-studio, two slices):
+- M15 UI complete — IN FLIGHT (branch feat/m15-llm-studio, three slices):
   slice 1 — console pages over the EXISTING M6 LLM drafting API: Drafts
   Studio (/llm-studio: structured-brief or prompt-template generation,
   drafts list + readable review, request-approval wiring into the
@@ -275,9 +284,13 @@ Victim state machine: sent → delivered → opened → clicked → creds → se
   for suggested|scored, import for suggested|scored|selected with the
   DomainInput body and the path candidate winning — and the M8b
   assigned-domains list) + client_id selector on engagement create.
-  web/src only: no spec change, no migration, no Go change; OpenAPI stays
-  0.25.0. Remaining M15 slices: admin/ops surfaces (tenant policy,
-  quotas, DNS credentials, /registrars).
+  slice 3 — admin/ops: Tenant Ops (/tenant-ops: M12 capture & retention
+  policy, M13d quotas with inline cap editor, M13c DNS credentials with
+  write-only token, M8d registrar catalog; admin tenant selector vs
+  operator own-tenant derived from tenant-scoped records) + Domains DNS
+  automation ("Place TXT via DNS" auto-verification and "Point at proxy
+  front" with the 409-never-repoint semantics). web/src only: no spec
+  change, no migration, no Go change; OpenAPI stays 0.25.0.
 - M14 — productization — is DONE: M14a sweep (Gmail/IMAP reclassified
   implemented; drill version semantics; COLLATE "C" pins; bounce unit
   tests), M14b proxy-host tracking routes + PUBLIC_LINK_HOST, M14c

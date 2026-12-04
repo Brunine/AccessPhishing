@@ -18,6 +18,15 @@ import type {
   ClientInput,
   ClientPatch,
   Contact,
+  DnsAutoVerificationResult,
+  DnsCredential,
+  DnsCredentialUpsert,
+  DnsProxyRecordResult,
+  QuotaResource,
+  RegistrarProvider,
+  TenantPolicy,
+  TenantPolicyUpdate,
+  TenantQuotasResponse,
   Domain,
   DomainAssignment,
   DomainCandidate,
@@ -529,6 +538,20 @@ export const api = {
     retire: (id: string) => request<Domain>("POST", `/domains/${id}/retire`),
     diagnostics: (id: string) =>
       request<DomainDiagnostics>("GET", `/domains/${id}/diagnostics`),
+    // M13c DNS automation. verifyDNS mints the challenge, places the TXT via
+    // the tenant/platform DNS credential and checks immediately (verified=
+    // false in a 200 = not propagated yet). proxyRecord places the A record
+    // pointing hostname at the proxy front — it never repoints an existing
+    // record (409).
+    verifyDNS: (id: string) =>
+      request<DnsAutoVerificationResult>(
+        "POST",
+        `/domains/${id}/dns/verification`
+      ),
+    proxyRecord: (id: string, hostname: string) =>
+      request<DnsProxyRecordResult>("POST", `/domains/${id}/dns/proxy-record`, {
+        hostname,
+      }),
   },
 
   approvals: {
@@ -567,6 +590,42 @@ export const api = {
       request<CreatedAPIKey>("POST", "/api-keys", { name }),
     revoke: (id: string) =>
       request<{ status: string }>("POST", `/api-keys/${id}/revoke`),
+  },
+
+  // M12/M13 admin-ops surfaces. Policy read + quota/dns-credential read are
+  // operator (own tenant unless platform admin); policy PATCH, quota PUT and
+  // credential PUT/DELETE are admin-only and audited server-side.
+  tenantOps: {
+    policy: (id: string) =>
+      request<TenantPolicy>("GET", `/tenants/${id}/policy`),
+    patchPolicy: (id: string, b: TenantPolicyUpdate) =>
+      request<TenantPolicy>("PATCH", `/tenants/${id}/policy`, b),
+    quotas: (id: string) =>
+      request<TenantQuotasResponse>("GET", `/tenants/${id}/quotas`),
+    putQuota: (id: string, resource: QuotaResource, limit: number | null) =>
+      request<{ resource: string; limit: number | null }>(
+        "PUT",
+        `/tenants/${id}/quotas/${resource}`,
+        { limit }
+      ),
+    // Metadata only — the API never returns the stored token.
+    dnsCredentials: (id: string) =>
+      request<ListResponse<DnsCredential>>(
+        "GET",
+        `/tenants/${id}/dns-credentials`
+      ).then(items),
+    upsertDnsCredential: (id: string, b: DnsCredentialUpsert) =>
+      request<DnsCredential>("PUT", `/tenants/${id}/dns-credentials`, b),
+    removeDnsCredential: (id: string, cid: string) =>
+      request<void>("DELETE", `/tenants/${id}/dns-credentials/${cid}`),
+  },
+
+  // M8d registrar catalog — global, read-only.
+  registrars: {
+    list: () =>
+      request<ListResponse<RegistrarProvider>>("GET", "/registrars").then(
+        items
+      ),
   },
 
   osint: {

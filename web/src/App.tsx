@@ -22,9 +22,10 @@ import Approvals from "./pages/Approvals";
 import Activity from "./pages/Activity";
 import Recon from "./pages/Recon";
 import Settings from "./pages/Settings";
+import TenantOps from "./pages/TenantOps";
 
 export default function App() {
-  const { key, ready, isAdmin } = useSession();
+  const { key, ready, isAdmin, isOperator } = useSession();
 
   if (!ready) {
     return <Spinner label="Starting…" />;
@@ -54,6 +55,10 @@ export default function App() {
         <Route path="/activity" element={<Activity />} />
         <Route path="/recon" element={<Recon />} />
         <Route path="/settings" element={<Settings />} />
+        <Route
+          path="/tenant-ops"
+          element={isOperator ? <TenantOps /> : <Navigate to="/overview" replace />}
+        />
         <Route
           path="/tenants"
           element={isAdmin ? <Tenants /> : <Navigate to="/campaigns" replace />}
