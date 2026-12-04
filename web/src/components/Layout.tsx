@@ -10,6 +10,8 @@ const NAV = [
   { to: "/domains", label: "Domains" },
   { to: "/contacts", label: "Contacts" },
   { to: "/templates", label: "Templates" },
+  { to: "/llm-studio", label: "Drafts Studio" },
+  { to: "/prompt-templates", label: "Prompt Library" },
   { to: "/sending-profiles", label: "Sending Profiles" },
   { to: "/profiles", label: "App Profiles" },
   { to: "/approvals", label: "Approvals" },

@@ -26,10 +26,15 @@ import type {
   Group,
   ImportResult,
   ListResponse,
+  LLMDraft,
+  LLMGenerateInput,
   OSINTResult,
   OSINTStatus,
   PlatformTenant,
   ProfileViolation,
+  PromptRender,
+  PromptTemplate,
+  PromptTemplateInput,
   ProxyStatus,
   SendingProfile,
   SessionList,
@@ -341,6 +346,44 @@ export const api = {
     update: (id: string, b: Partial<Template>) =>
       request<Template>("PATCH", `/templates/${id}`, b),
     remove: (id: string) => request<void>("DELETE", `/templates/${id}`),
+  },
+
+  // M6 LLM drafting pipeline (local Ollama). generate posts the structured
+  // brief — the server builds the prompt itself; output is stored as a draft
+  // for human review, never executed or auto-sent. promote requires the
+  // llm_draft subject to be approved via /approvals (403 otherwise).
+  llm: {
+    generate: (b: LLMGenerateInput) =>
+      request<LLMDraft>("POST", "/llm/generate", b),
+    drafts: () =>
+      request<ListResponse<LLMDraft>>("GET", "/llm/drafts").then(items),
+    draft: (id: string) => request<LLMDraft>("GET", `/llm/drafts/${id}`),
+    promote: (id: string) =>
+      request<Template>("POST", `/llm/drafts/${id}/promote`),
+    discard: (id: string) =>
+      request<LLMDraft>("POST", `/llm/drafts/${id}/discard`),
+  },
+
+  // M6 prompt-template library: reusable briefs with declared variables.
+  // user_template is validated server-side (only declared {{.Var}} refs);
+  // render is the no-LLM dry-run tester.
+  promptTemplates: {
+    list: () =>
+      request<ListResponse<PromptTemplate>>("GET", "/prompt-templates").then(
+        items
+      ),
+    get: (id: string) =>
+      request<PromptTemplate>("GET", `/prompt-templates/${id}`),
+    create: (b: PromptTemplateInput) =>
+      request<PromptTemplate>("POST", "/prompt-templates", b),
+    update: (id: string, b: PromptTemplateInput) =>
+      request<PromptTemplate>("PATCH", `/prompt-templates/${id}`, b),
+    remove: (id: string) =>
+      request<void>("DELETE", `/prompt-templates/${id}`),
+    render: (id: string, variables?: Record<string, string>) =>
+      request<PromptRender>("POST", `/prompt-templates/${id}/render`, {
+        variables,
+      }),
   },
 
   profiles: {
